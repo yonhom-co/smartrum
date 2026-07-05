@@ -1,0 +1,236 @@
+"""数据模型（Pydantic v2）。
+
+光谱分析全流程的传递对象。设计原则：
+- 数值数组用 list[float] 持有（JSON 可序列化），计算时转 numpy。
+- 每个领域对象只含该阶段产出，不耦合上下游。
+
+U# 标注对应 开发计划.md「领域风险清单」。
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+# --------------------------------------------------------------------------- #
+# 枚举与轻量类型
+# --------------------------------------------------------------------------- #
+class DataSource(str, Enum):
+    TABULAR = "tabular"  # xlsx/xls/csv
+    IMAGE = "image"  # png/jpg
+
+
+class Confidence(str, Enum):
+    CONFIRMED = "confirmed"
+    TENTATIVE = "tentative"
+    UNASSIGNED = "unassigned"
+    ARTIFACT = "artifact"  # 假峰（pile-up/escape/散射），U#3
+
+
+class QuantTier(str, Enum):
+    TIER_A = "tier_a"  # 无标样半定量
+    TIER_B = "tier_b"  # 有标样校准
+
+
+class ConcentrationForm(str, Enum):
+    """U#4：含量单位形态。"""
+
+    WT_PCT = "wt%"  # 重量百分比
+    AT_PCT = "at%"  # 原子百分比
+    PPM = "ppm"
+    OXIDE_WT_PCT = "oxide_wt%"  # 氧化物重量百分比（如 Fe2O3%）
+
+
+class DetectorType(str, Enum):
+    """U#7：探测器类型，决定效率曲线。"""
+
+    SDD = "sdd"  # 硅漂移探测器
+    SI_PIN = "si_pin"
+
+
+class LodBasis(str, Enum):
+    """U#2：LOD 中本底 B 的取法口径。"""
+
+    PEAK_CHANNEL = "peak_channel"  # 仅峰中心道本底计数
+    FWHM_WINDOW = "fwhm_window"  # 峰±FWHM 窗内本底积分
+
+
+# --------------------------------------------------------------------------- #
+# 光谱
+# --------------------------------------------------------------------------- #
+class Spectrum(BaseModel):
+    """一条光谱。Energy/counts 对齐、等间距（来自仪器或重采样后）。"""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    sample_id: str
+    energy_kev: list[float]  # 单位 keV，升序、等间距
+    counts: list[float]
+    unit: str = "Events"
+    source: DataSource = DataSource.TABULAR
+    n_channels: int = Field(default=0)
+
+    # U#1：能量轴是否未经标定/可信度存疑（仪器 gain 可能错配）
+    energy_uncalibrated: bool = False
+    # U#6：图像来源强度不可靠（折线粗细/抗锯齿致 ±20%+）
+    intensity_unreliable: bool = False
+
+    # 元数据
+    energy_offset: Optional[float] = None  # 通道→能量截距
+    energy_gain: Optional[float] = None  # 通道→能量斜率 (keV/ch)
+    notes: str = ""
+
+    @field_validator("energy_kev", "counts")
+    @classmethod
+    def _nonempty(cls, v: list[float]) -> list[float]:
+        if not v:
+            raise ValueError("energy_kev/counts 不能为空")
+        return v
+
+    def model_post_init(self, __context) -> None:
+        if self.n_channels == 0:
+            object.__setattr__(self, "n_channels", len(self.energy_kev))
+        if len(self.energy_kev) != len(self.counts):
+            raise ValueError(
+                f"energy_kev({len(self.energy_kev)}) 与 counts({len(self.counts)}) 长度不一致"
+            )
+
+    # —— numpy 视图（计算用，不入序列化）——
+    @property
+    def energy_np(self) -> np.ndarray:
+        return np.asarray(self.energy_kev, dtype=float)
+
+    @property
+    def counts_np(self) -> np.ndarray:
+        return np.asarray(self.counts, dtype=float)
+
+    @property
+    def channel_step(self) -> float:
+        """等间距假设下的通道步长（keV/ch）。"""
+        e = self.energy_np
+        return float(np.median(np.diff(e)))
+
+    def energy_range(self) -> tuple[float, float]:
+        e = self.energy_np
+        return float(e[0]), float(e[-1])
+
+
+# --------------------------------------------------------------------------- #
+# 峰
+# --------------------------------------------------------------------------- #
+class Peak(BaseModel):
+    """识别出的一个谱峰。"""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    index: int  # 在 spectrum.counts 中的中心通道下标
+    center_kev: float
+    height: float  # 净谱峰高（本底扣除后）
+    fwhm_kev: float
+    area: float  # 高斯积分面积
+    net_counts: float  # 净计数（峰积分 - 本底）
+    snr: float  # height / local_noise_std
+    local_noise_std: float
+    confidence: Confidence = Confidence.UNASSIGNED  # 归属后填充
+
+
+# --------------------------------------------------------------------------- #
+# 元素归属
+# --------------------------------------------------------------------------- #
+class ElementAssignment(BaseModel):
+    """一个峰的元素归属结果。多解时取最优。"""
+
+    peak_idx: int  # 对应 Peak.index
+    element: str  # 元素符号，如 "Fe"；未归属为 ""
+    line: str = ""  # 谱线，如 "Ka1"/"Kb1"/"La1"
+    theoretical_kev: float = 0.0
+    delta_kev: float = 0.0  # 实测峰位 - 理论能量
+    confidence: Confidence = Confidence.UNASSIGNED
+    consistency_ok: bool = True  # Kα/Kβ 自洽性等
+    note: str = ""
+
+
+# --------------------------------------------------------------------------- #
+# 定量
+# --------------------------------------------------------------------------- #
+class QuantResult(BaseModel):
+    """单元素定量结果。"""
+
+    element: str
+    concentration: float
+    form: ConcentrationForm = ConcentrationForm.WT_PCT
+    tier: QuantTier = QuantTier.TIER_A
+    net_counts: float = 0.0
+    sensitivity: float = 0.0  # S_i
+    detected: bool = True  # False 表示 <LOD
+    note: str = ""
+
+
+# --------------------------------------------------------------------------- #
+# 质控
+# --------------------------------------------------------------------------- #
+class QCElement(BaseModel):
+    element: str
+    lod: float  # 检出限，与浓度同单位
+    confidence: float  # [0,1]
+    detected: bool
+    lod_basis: LodBasis
+    note: str = ""
+
+
+class QCInfo(BaseModel):
+    elements: list[QCElement] = Field(default_factory=list)
+    overall_confidence: float = 0.0
+    calibration_note: str = ""  # 标定/口径说明
+    detector: DetectorType = DetectorType.SDD
+    lod_basis: LodBasis = LodBasis.PEAK_CHANNEL
+
+
+# --------------------------------------------------------------------------- #
+# 样品信息与报告
+# --------------------------------------------------------------------------- #
+class SampleInfo(BaseModel):
+    sample_id: str
+    source: DataSource = DataSource.TABULAR
+    input_paths: list[str] = Field(default_factory=list)
+    detector: DetectorType = DetectorType.SDD
+    quant_form: ConcentrationForm = ConcentrationForm.WT_PCT
+    notes: str = ""
+
+
+class AnalysisReport(BaseModel):
+    """全流程产物，聚合下游报告所需全部信息。"""
+
+    sample: SampleInfo
+    spectrum: Spectrum
+    baseline: Optional[list[float]] = None
+    peaks: list[Peak] = Field(default_factory=list)
+    assignments: list[ElementAssignment] = Field(default_factory=list)
+    quant: list[QuantResult] = Field(default_factory=list)
+    qc: Optional[QCInfo] = None
+    artifact_peaks: list[Peak] = Field(default_factory=list)  # U#3：剔除的假峰
+    plot_path: Optional[str] = None
+    created_at: str = ""  # 由调用方填（脚本内不依赖 now()）
+
+
+__all__ = [
+    "AnalysisReport",
+    "ConcentrationForm",
+    "Confidence",
+    "DataSource",
+    "DetectorType",
+    "ElementAssignment",
+    "LodBasis",
+    "Peak",
+    "QCElement",
+    "QCInfo",
+    "QuantResult",
+    "QuantTier",
+    "SampleInfo",
+    "Spectrum",
+]
