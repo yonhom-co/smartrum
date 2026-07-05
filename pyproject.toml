@@ -22,7 +22,7 @@ dependencies = [
     # —— 谱线库（阶段2；若 C 装失败可退化为静态 lines.json）——
     "xraylib>=4.1",
     # —— Agent 编排（阶段3）——
-    "anthropic>=0.34",
+    "openai>=2.44.0",  # DeepSeek 走 OpenAI 兼容协议
     # PocketFlow PyPI 仅到 0.0.3；若版本滞后可 vendoring ~100 行核心到 src/smartrum/agent/_pocketflow.py
     "pocketflow>=0.0.3",
     # —— 报告（阶段4）——
@@ -34,7 +34,7 @@ dependencies = [
     # —— 测试 ——
     "pytest>=8.2",
     "pytest-mock>=3.14",
-    "openai>=2.44.0",
+    "pypdf>=4.0",  # 验证 PDF 文本层（阶段4 验收：中文正常显示）
 ]
 
 [project.optional-dependencies]

@@ -45,18 +45,41 @@ def _print(state) -> None:
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv:
-        print("用法: python -m smartrum.agent.cli <光谱数据.xlsx|csv> [--print] [--state]")
+        print("用法: python -m smartrum.agent.cli <光谱数据.xlsx|csv> "
+              "[--print] [--state] [--pdf [--template default|custom]]")
         return 2
     path = argv[0]
     state = run_one([path])
-    if "--print" in argv or "--state" in argv or len(argv) == 1:
+    if "--print" in argv or "--state" in argv or "--pdf" in argv or len(argv) == 1:
         _print(state)
     if "--state" in argv:
         from smartrum.config import get_settings
         s = get_settings()
         p = state.save(s.output_dir / f"{state.sample_id}_state.json")
         print(f"\n[state] {p}")
+    if "--pdf" in argv:
+        _emit_pdf(state, argv)
     return 0
+
+
+def _emit_pdf(state, argv: list[str]) -> None:
+    """阶段4：渲染 PDF 报告。"""
+    if state.report is None:
+        print("\n⚠ 无报告，无法生成 PDF（前置可能缺失）")
+        return
+    from datetime import datetime
+
+    from smartrum.report.context import build
+    from smartrum.report.render import render_pdf
+
+    template = "default"
+    if "--template" in argv:
+        i = argv.index("--template")
+        if i + 1 < len(argv):
+            template = argv[i + 1]
+    ctx = build(state.report, created_at=datetime.now().strftime("%Y-%m-%d %H:%M"))
+    pdf = render_pdf(ctx, template=template)
+    print(f"\n[PDF] {pdf}")
 
 
 if __name__ == "__main__":

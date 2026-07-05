@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>{{ sample.sample_id }} · 简版报告</title>
+<style>
+  @font-face { font-family: 'Report CJK'; src: url("{{ font_b64 }}") format("truetype"); }
+  * { font-family: 'Report CJK', sans-serif; }
+  @page { size: A4; margin: 14mm; @bottom-right { content: counter(page) "/" counter(pages); font-size: 8pt; color: #aaa; } }
+  body { color: #222; font-size: 9.5pt; }
+  h1 { font-size: 15pt; color: #4c72b0; margin: 0 0 2pt; }
+  .head { border-bottom: 2pt solid #4c72b0; padding-bottom: 6pt; margin-bottom: 8pt; }
+  .head .meta { color: #6a737d; font-size: 8.5pt; }
+  h2 { font-size: 11pt; color: #2c3e50; margin: 10pt 0 4pt; }
+  table { width: 100%; border-collapse: collapse; font-size: 8.5pt; margin-bottom: 6pt; }
+  th, td { border: 1px solid #dfe3e8; padding: 3pt 5pt; text-align: left; }
+  th { background: #4c72b0; color: #fff; }
+  .num { text-align: right; }
+  .two { display: flex; gap: 8pt; }
+  .two > div { flex: 1; }
+  .plot img { width: 100%; }
+  .muted { color: #6a737d; font-size: 8pt; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <h1>{{ sample.sample_id }} — XRF 简版报告</h1>
+    <div class="meta">{{ sample.source_label }} · {{ sample.detector_label }} · {{ sample.quant_form_label }} · {{ sample.created_at }}</div>
+  </div>
+
+  {% if plot_b64 %}
+  <div class="plot"><img src="{{ plot_b64 }}" alt="光谱图"></div>
+  {% endif %}
+
+  <div class="two">
+    <div>
+      <h2>定性（{{ summary.n_elements }}）</h2>
+      <table>
+        <thead><tr><th>元素</th><th>谱线</th><th class="num">keV</th><th>状态</th></tr></thead>
+        <tbody>
+        {% for a in assignments %}
+          <tr><td>{{ a.element }}</td><td>{{ a.line }}</td><td class="num">{{ a.theoretical_kev }}</td><td>{{ a.confidence_label }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div>
+      <h2>定量（{{ summary.tier_label }}）</h2>
+      <table>
+        <thead><tr><th>元素</th><th class="num">浓度</th><th>单位</th></tr></thead>
+        <tbody>
+        {% for q in quant %}
+          <tr><td>{{ q.element }}</td><td class="num">{{ q.concentration }}</td><td>{{ q.form_label }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  {% if qc %}
+  <h2>质控</h2>
+  <p>整体置信度 <strong>{{ qc.overall_confidence }}</strong>；LOD 口径 {{ qc.lod_basis_label }}。
+  {% if qc.calibration_note %}<span class="muted">{{ qc.calibration_note }}</span>{% endif %}</p>
+  <table>
+    <thead><tr><th>元素</th><th class="num">LOD</th><th class="num">置信度</th><th>检出</th></tr></thead>
+    <tbody>
+    {% for e in qc.elements %}
+      <tr><td>{{ e.element }}</td><td class="num">{{ e.lod }}</td><td class="num">{{ e.confidence }}</td><td>{{ '是' if e.detected else '否' }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</body>
+</html>

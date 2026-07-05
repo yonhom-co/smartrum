@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>{{ sample.sample_id }} — XRF 光谱分析报告</title>
+<style>
+  @font-face {
+    font-family: 'Report CJK';
+    src: url("{{ font_b64 }}") format("truetype");
+  }
+  * { font-family: 'Report CJK', 'Arial Unicode MS', sans-serif; }
+  @page {
+    size: A4;
+    margin: 18mm 16mm 22mm 16mm;
+    @top-right { content: "{{ sample.sample_id }} · XRF 分析报告"; font-size: 8pt; color: #b0b6bf; }
+    @bottom-center { content: "第 " counter(page) " 页 / 共 " counter(pages) " 页"; font-size: 9pt; color: #8a909a; }
+    @bottom-right { content: "{{ sample.created_at }}"; font-size: 8pt; color: #b0b6bf; }
+  }
+  body { color: #1a1a1a; font-size: 10pt; line-height: 1.55; margin: 0; }
+  h1 { font-size: 20pt; margin: 0 0 4pt; color: #2c3e50; letter-spacing: 1pt; }
+  h2 { font-size: 13pt; margin: 0 0 8pt; padding: 4pt 8pt; background: #2c3e50; color: #fff; }
+  h3 { font-size: 11pt; margin: 12pt 0 6pt; color: #2c3e50; border-left: 3pt solid #4c72b0; padding-left: 6pt; }
+  .subtitle { color: #6a737d; font-size: 10pt; margin-bottom: 14pt; }
+  .section { page-break-after: always; }
+  .section:last-child { page-break-after: auto; }
+  table { width: 100%; border-collapse: collapse; margin: 6pt 0 10pt; font-size: 9pt; }
+  th, td { border: 1px solid #d0d4da; padding: 4pt 6pt; text-align: left; vertical-align: top; }
+  th { background: #f4f6f8; font-weight: 600; color: #2c3e50; }
+  tr:nth-child(even) td { background: #fafbfc; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .meta td:first-child { width: 30%; background: #f4f6f8; font-weight: 600; }
+  .cover { padding-top: 20mm; }
+  .cover .meta { font-size: 11pt; }
+  .plot { text-align: center; margin: 10pt 0; }
+  .plot img { max-width: 100%; border: 1px solid #e0e3e8; }
+  .tag { display: inline-block; padding: 1pt 6pt; border-radius: 3pt; font-size: 8pt; }
+  .tag-confirmed { background: #e6f4ea; color: #1e7e34; }
+  .tag-tentative { background: #fff8e1; color: #b8860b; }
+  .tag-unassigned { background: #f6f8fa; color: #6a737d; }
+  .tag-false { background: #fdecea; color: #c0392b; }
+  .muted { color: #6a737d; font-size: 9pt; }
+  .kpi { display: flex; gap: 10pt; margin: 8pt 0; }
+  .kpi div { flex: 1; border: 1px solid #e0e3e8; border-radius: 4pt; padding: 6pt 8pt; background: #fafbfc; }
+  .kpi .v { font-size: 14pt; font-weight: 600; color: #2c3e50; }
+  .kpi .l { font-size: 8pt; color: #6a737d; }
+</style>
+</head>
+<body>
+
+{# ── 封面：样品信息 ── #}
+<section class="section cover">
+  <h1>XRF 光谱分析报告</h1>
+  <div class="subtitle">X-Ray Fluorescence Spectroscopy Analysis Report</div>
+  <table class="meta">
+    <tr><td>样品编号</td><td>{{ sample.sample_id }}</td></tr>
+    <tr><td>数据来源</td><td>{{ sample.source_label }}（{{ sample.source }}）</td></tr>
+    <tr><td>探测器</td><td>{{ sample.detector_label }}</td></tr>
+    <tr><td>定量形态</td><td>{{ sample.quant_form_label }}</td></tr>
+    <tr><td>输入文件</td><td>{{ sample.input_paths | join('；') }}</td></tr>
+    <tr><td>分析时间</td><td>{{ sample.created_at }}</td></tr>
+    {% if sample.notes %}<tr><td>备注</td><td>{{ sample.notes }}</td></tr>{% endif %}
+  </table>
+  <div class="kpi">
+    <div><div class="v">{{ summary.n_elements }}</div><div class="l">定性元素数</div></div>
+    <div><div class="v">{{ summary.n_quant }}</div><div class="l">定量元素数</div></div>
+    <div><div class="v">{{ summary.quant_sum }}</div><div class="l">含量总和 %</div></div>
+    <div><div class="v">{{ qc.overall_confidence if qc else '-' }}</div><div class="l">整体置信度</div></div>
+  </div>
+  <p class="muted">本报告由 smartrum Agent 流程自动生成；定量 tier：{{ summary.tier_label or '-' }}。</p>
+</section>
+
+{# ── 光谱图 ── #}
+<section class="section">
+  <h2>光谱图</h2>
+  {% if plot_b64 %}
+  <div class="plot"><img src="{{ plot_b64 }}" alt="光谱图"></div>
+  <p class="muted">通道数 {{ spectrum.n_channels }}；能量范围 {{ spectrum.e_min }}–{{ spectrum.e_max }} keV；单位 {{ spectrum.unit }}。
+  {% if spectrum.energy_uncalibrated %}（能量轴未经标定，归属容差已放宽）{% endif %}</p>
+  {% else %}
+  <p class="muted">无光谱图（render 节点未产出 PNG）。</p>
+  {% endif %}
+</section>
+
+{# ── 定性分析结果 ── #}
+<section class="section">
+  <h2>定性分析结果</h2>
+  {% if assignments %}
+  <table>
+    <thead><tr>
+      <th>元素</th><th>主要谱线</th><th class="num">理论能量 keV</th>
+      <th class="num">偏差 Δ keV</th><th>确认状态</th><th>自洽</th><th>备注</th>
+    </tr></thead>
+    <tbody>
+    {% for a in assignments %}
+      <tr>
+        <td>{{ a.element }}</td>
+        <td>{{ a.line }}</td>
+        <td class="num">{{ a.theoretical_kev }}</td>
+        <td class="num">{{ a.delta_kev }}</td>
+        <td><span class="tag tag-{{ 'confirmed' if a.confidence=='confirmed' else ('tentative' if a.confidence=='tentative' else ('unassigned' if a.confidence=='unassigned' else 'false')) }}">{{ a.confidence_label }}</span></td>
+        <td>{{ '✓' if a.consistency_ok else '✗' }}</td>
+        <td class="muted">{{ a.note }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">无归属结果。</p>
+  {% endif %}
+</section>
+
+{# ── 定量分析结果 ── #}
+<section class="section">
+  <h2>定量分析结果</h2>
+  {% if quant %}
+  <table>
+    <thead><tr>
+      <th>元素</th><th class="num">浓度</th><th>单位</th><th>tier</th><th>检出</th><th>备注</th>
+    </tr></thead>
+    <tbody>
+    {% for q in quant %}
+      <tr>
+        <td>{{ q.element }}</td>
+        <td class="num">{{ q.concentration }}</td>
+        <td>{{ q.form_label }}</td>
+        <td>{{ q.tier_label }}</td>
+        <td>{{ '是' if q.detected else '否（<LOD）' }}</td>
+        <td class="muted">{{ q.note }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted">含量总和：{{ summary.quant_sum }}（仅含被检出元素，归一到 100%）；共 {{ summary.n_quant }} 元素。</p>
+  {% else %}
+  <p class="muted">无定量结果。</p>
+  {% endif %}
+</section>
+
+{# ── 质控信息 ── #}
+<section class="section">
+  <h2>质控信息</h2>
+  {% if qc %}
+  <p>整体置信度：<strong>{{ qc.overall_confidence }}</strong>；LOD 口径：{{ qc.lod_basis_label }}；探测器：{{ qc.detector_label }}。</p>
+  {% if qc.calibration_note %}<p class="muted">校准说明：{{ qc.calibration_note }}</p>{% endif %}
+  {% if qc.elements %}
+  <table>
+    <thead><tr>
+      <th>元素</th><th class="num">检出限 LOD</th><th class="num">置信度</th><th>检出</th><th>备注</th>
+    </tr></thead>
+    <tbody>
+    {% for e in qc.elements %}
+      <tr>
+        <td>{{ e.element }}</td>
+        <td class="num">{{ e.lod }}</td>
+        <td class="num">{{ e.confidence }}</td>
+        <td>{{ '是' if e.detected else '否' }}</td>
+        <td class="muted">{{ e.note }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% else %}
+  <p class="muted">无质控信息。</p>
+  {% endif %}
+
+  {% if artifact_peaks %}
+  <h3>未解析 / 假峰</h3>
+  <table>
+    <thead><tr><th class="num">能量 keV</th><th class="num">峰高</th><th>标记</th></tr></thead>
+    <tbody>
+    {% for p in artifact_peaks %}
+      <tr><td class="num">{{ p.center_kev }}</td><td class="num">{{ p.height }}</td><td>{{ p.note }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+
+</body>
+</html>
