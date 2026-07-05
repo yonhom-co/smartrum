@@ -32,6 +32,7 @@ from smartrum.models import (
     DetectorType,
     ElementAssignment,
     LodBasis,
+    Peak,
     SampleInfo,
 )
 
@@ -112,7 +113,8 @@ class ImageCalibNode(Node):
         tm = make_tool_map(state)
         outcome = run_react(IMAGE_CALIB_PROMPT, tm, max_turns=4)
         return {"result": outcome.result, "warnings": outcome.warnings,
-                "degraded": outcome.degraded, "tokens": (outcome.tokens_in, outcome.tokens_out)}
+                "degraded": outcome.degraded, "n_turns": outcome.n_turns,
+                "tokens": (outcome.tokens_in, outcome.tokens_out)}
 
     def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
         state: SharedState = prep_res
@@ -123,9 +125,13 @@ class ImageCalibNode(Node):
         if needs:
             warnings.append("图像来源需 UI 手填标定，CLI 终止此样品")
         action = "needs_calib" if needs else "default"
+        tk = exec_res.get("tokens", (0, 0))
         state.add_meta(NodeMeta(
             name="ImageCalib", ok=not needs, action=action,
-            elapsed_s=round(time.time() - t0, 3), warnings=warnings,
+            elapsed_s=round(time.time() - t0, 3),
+            tokens_in=int(tk[0]), tokens_out=int(tk[1]),
+            n_turns=int(exec_res.get("n_turns", 0)),
+            warnings=warnings,
         ))
         return action  # 一期 needs_calib 时无法继续（缺手填标定），返回让 Flow 结束
 
@@ -202,15 +208,19 @@ class AssignNode(Node):
         tm = make_tool_map(state)
         outcome = run_react(ASSIGN_PROMPT, tm, max_turns=8)
         result = outcome.result
+        n_turns = outcome.n_turns
         # 把 LLM 结论写回 state
         if not outcome.degraded:
             try:
                 state.energy_offset = float(result.get("energy_offset", state.energy_offset))
-                asgn = _parse_assignments(result.get("assignments", []))
+                asgn = _parse_assignments(result.get("assignments", []), state.peaks)
+                if not asgn:
+                    raise ValueError("LLM 未产出任何归属")
                 state.assignments = asgn
                 # 剔除未归属峰无 artifact（保留所有峰占位）
                 state.artifact_peaks = []  # LLM 路径暂不区分 artifact
                 return {"ok": True, "n_assigned": sum(1 for a in asgn if a.element),
+                        "n_turns": n_turns, "degraded": False,
                         "tokens": (outcome.tokens_in, outcome.tokens_out)}
             except Exception as e:
                 outcome.warnings.append(f"LLM 结论解析失败: {e}，回退确定性")
@@ -222,6 +232,7 @@ class AssignNode(Node):
         state.artifact_peaks = arts
         state.energy_offset = off
         return {"ok": True, "degraded": True, "n_assigned": sum(1 for a in asgn if a.element),
+                "n_turns": n_turns,
                 "reason": "LLM 降级，用确定性归属", "warnings": outcome.warnings}
 
     def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
@@ -232,20 +243,40 @@ class AssignNode(Node):
         n_unassigned = sum(1 for a in state.assignments if a.confidence == Confidence.UNASSIGNED)
         if n_unassigned:
             warnings.append(f"{n_unassigned} 个峰未归属（U#8 partial）")
-        state.add_meta(NodeMeta(name="Assign", ok=ok, warnings=warnings))
+        tk = exec_res.get("tokens", (0, 0))
+        state.add_meta(NodeMeta(
+            name="Assign", ok=ok, action="default",
+            tokens_in=int(tk[0]), tokens_out=int(tk[1]),
+            n_turns=int(exec_res.get("n_turns", 0)),
+            warnings=warnings,
+        ))
         return "default"
 
 
-def _parse_assignments(items: list[dict]) -> list[ElementAssignment]:
-    """把 LLM emit 的归属列表转为 ElementAssignment。"""
+def _parse_assignments(items: list[dict], peaks: list[Peak]) -> list[ElementAssignment]:
+    """把 LLM emit 的归属列表转为 ElementAssignment。
+
+    LLM 不直接给 peak_idx（它给 peak_kev），按 peak_kev 最近匹配 Peak.index，
+    使下游 QuantNode 能取到正确峰的 net_counts（否则全映射到 peaks[0] 致定量错乱）。
+    """
+    pk_sorted = sorted(peaks, key=lambda p: p.center_kev)
+
+    def _nearest_idx(kev: float) -> int:
+        if not pk_sorted:
+            return 0
+        best = min(pk_sorted, key=lambda p: abs(p.center_kev - kev))
+        return best.index
+
     out = []
     for it in items:
+        peak_kev = float(it.get("peak_kev") or it.get("theoretical_kev") or 0.0)
+        theoretical = float(it.get("theoretical_kev") or 0.0)
         out.append(ElementAssignment(
-            peak_idx=0,  # LLM 路径不直接对应 peak_idx；按 energy 关联
+            peak_idx=_nearest_idx(peak_kev),
             element=it.get("element", ""),
             line=it.get("line", ""),
-            theoretical_kev=float(it.get("theoretical_kev", 0.0)),
-            delta_kev=round(float(it.get("peak_kev", 0.0)) - float(it.get("theoretical_kev", 0.0)), 4),
+            theoretical_kev=theoretical,
+            delta_kev=round(peak_kev - theoretical, 4),
             confidence=Confidence(it.get("confidence", "tentative")),
             consistency_ok=bool(it.get("consistency_ok", True)),
             note=it.get("note", ""),

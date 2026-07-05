@@ -44,6 +44,7 @@ class NodeMeta(BaseModel):
     elapsed_s: float = 0.0
     tokens_in: int = 0
     tokens_out: int = 0
+    n_turns: int = 0  # 决策节点 ReAct 轮数（验收：AssignNode 平均 ≤ 4）
     action: str = "default"
     warnings: list[str] = Field(default_factory=list)
     ok: bool = True

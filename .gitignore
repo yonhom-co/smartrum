@@ -19,3 +19,6 @@ outputs/
 
 # Test cache
 .pytest_cache/
+
+# macOS Finder
+.DS_Store

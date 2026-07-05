@@ -218,18 +218,171 @@ def test_png_triggers_needs_calib(det, png_path):
 
 
 # --------------------------------------------------------------------------- #
-# LLM 路径（非确定性，默认跳过；显式开启才跑）
+# LLM 路径（mock run_react，确定性）—— 验证遗留修复
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def llm_env(monkeypatch, tmp_path):
+    """开 LLM 分支（key 非空）+ tmp 输出；run_react 由各 test 自行 mock。"""
+    import smartrum.agent.state as st
+    import smartrum.config as cfg
+
+    s = get_settings()
+    monkeypatch.setattr(s, "llm_api_key", "test-key")
+    monkeypatch.setattr(s, "output_dir", tmp_path)
+    monkeypatch.setattr(cfg, "get_settings", lambda: s)
+    monkeypatch.setattr(st, "get_settings", lambda: s)
+    return s
+
+
+@pytest.fixture
+def synth_state():
+    """合成 state：3 个已知能量峰（Ca3.69/Fe6.40/Zn8.64），供 LLM emit 精确对应。"""
+    from smartrum.agent.state import SharedState
+    from smartrum.models import Peak, Spectrum
+
+    e = [round(0.01 * i, 3) for i in range(1000)]
+    state = SharedState(sample_id="synth", input_paths=[])
+    state.spectrum = Spectrum(sample_id="synth", energy_kev=e, counts=[0.0] * 1000)
+    state.baseline = [0.0] * 1000
+    state.peaks = [
+        Peak(index=0, center_kev=3.692, height=500.0, fwhm_kev=0.15,
+             area=75.0, net_counts=5000.0, snr=25.0, local_noise_std=2.0),
+        Peak(index=1, center_kev=6.404, height=300.0, fwhm_kev=0.15,
+             area=45.0, net_counts=3000.0, snr=20.0, local_noise_std=2.0),
+        Peak(index=2, center_kev=8.638, height=120.0, fwhm_kev=0.15,
+             area=18.0, net_counts=1200.0, snr=12.0, local_noise_std=2.0),
+    ]
+    return state
+
+
+# LLM emit（peak_kev 对应合成峰）
+_LLM_EMIT = [
+    {"peak_kev": 3.69, "element": "Ca", "line": "Ka1", "theoretical_kev": 3.692,
+     "confidence": "confirmed", "consistency_ok": True, "note": ""},
+    {"peak_kev": 6.40, "element": "Fe", "line": "Ka1", "theoretical_kev": 6.404,
+     "confidence": "confirmed", "consistency_ok": True, "note": ""},
+    {"peak_kev": 8.64, "element": "Zn", "line": "Ka1", "theoretical_kev": 8.638,
+     "confidence": "tentative", "consistency_ok": True, "note": ""},
+]
+
+
+def test_parse_assignments_maps_peak_kev_to_nearest(synth_state):
+    """遗留#1：_parse_assignments 按 peak_kev 最近匹配 Peak.index（不再全置 0）。"""
+    from smartrum.agent.flows.nodes import _parse_assignments
+
+    asgn = _parse_assignments(_LLM_EMIT, synth_state.peaks)
+    assert [a.peak_idx for a in asgn] == [0, 1, 2], "peak_kev 应映射到最近峰 index"
+    assert [a.element for a in asgn] == ["Ca", "Fe", "Zn"]
+
+
+def test_assign_node_llm_path_mocked(llm_env, synth_state, monkeypatch):
+    """LLM 成功路径（mock run_react）：归属写回、peak_idx 正确、n_turns 入 meta。"""
+    from smartrum.agent.flows import nodes
+    from smartrum.agent.flows.nodes import AssignNode
+    from smartrum.agent.react import ReactOutcome
+
+    def fake_react(prompt, tool_map, **kw):
+        return ReactOutcome(
+            result={"energy_offset": 0.02, "assignments": _LLM_EMIT},
+            warnings=[], n_turns=3, tokens_in=100, tokens_out=50, degraded=False)
+
+    monkeypatch.setattr(nodes, "run_react", fake_react)
+
+    an = AssignNode()
+    shared = synth_state.to_shared_dict()
+    exec_res = an.exec(synth_state)
+    an.post(shared, an.prep(shared), exec_res)
+
+    assert exec_res["ok"] and not exec_res["degraded"]
+    assert exec_res["n_turns"] == 3
+    assert [a.peak_idx for a in synth_state.assignments] == [0, 1, 2]
+    assert synth_state.energy_offset == 0.02
+    m = synth_state.meta[-1]
+    assert m.name == "Assign" and m.n_turns == 3 and m.tokens_in == 100
+
+
+def test_assign_node_llm_empty_emit_falls_back(llm_env, synth_state, monkeypatch):
+    """遗留#3：LLM 未产出归属 → 回退确定性（不致 quant 空/report=None）。"""
+    from smartrum.agent.flows import nodes
+    from smartrum.agent.flows.nodes import AssignNode
+    from smartrum.agent.react import ReactOutcome
+
+    monkeypatch.setattr(nodes, "run_react", lambda p, t, **k: ReactOutcome(
+        result={"energy_offset": 0.0, "assignments": []}, warnings=[],
+        n_turns=2, tokens_in=10, tokens_out=5, degraded=False))
+
+    an = AssignNode()
+    exec_res = an.exec(synth_state)
+    assert exec_res["degraded"], "空归属应回退确定性"
+    assert len(synth_state.assignments) > 0  # 确定性归属非空
+
+
+def test_assign_node_llm_degraded_falls_back(llm_env, synth_state, monkeypatch):
+    """ReAct 未收口（degraded）→ 回退确定性。"""
+    from smartrum.agent.flows import nodes
+    from smartrum.agent.flows.nodes import AssignNode
+    from smartrum.agent.react import ReactOutcome
+
+    monkeypatch.setattr(nodes, "run_react", lambda p, t, **k: ReactOutcome(
+        result={"_degraded": True}, warnings=["未收口"], n_turns=8,
+        tokens_in=200, tokens_out=100, degraded=True))
+
+    an = AssignNode()
+    exec_res = an.exec(synth_state)
+    assert exec_res["degraded"]
+    assert "LLM 降级" in exec_res.get("reason", "")
+
+
+def test_assign_llm_then_quant_distinct_nets(llm_env, synth_state, monkeypatch):
+    """遗留#1+#3：peak_idx 修复后，各元素经 QuantNode 取到不同 net（非全映射 peaks[0]）。"""
+    from smartrum.agent.flows import nodes
+    from smartrum.agent.flows.nodes import AssignNode, QuantNode
+    from smartrum.agent.react import ReactOutcome
+
+    monkeypatch.setattr(nodes, "run_react", lambda p, t, **k: ReactOutcome(
+        result={"energy_offset": 0.0, "assignments": _LLM_EMIT}, warnings=[],
+        n_turns=3, tokens_in=100, tokens_out=50, degraded=False))
+
+    shared = synth_state.to_shared_dict()
+    an = AssignNode()
+    an.post(shared, an.prep(shared), an.exec(synth_state))
+    qn = QuantNode()
+    qn.post(shared, qn.prep(shared), qn.exec(synth_state))
+
+    qs = synth_state.quant
+    assert {q.element for q in qs} == {"Ca", "Fe", "Zn"}
+    nets = {q.net_counts for q in qs}
+    assert nets == {5000.0, 3000.0, 1200.0}, (
+        f"各元素 net 应不同（peak_idx 映射正确），实际 {nets}")
+
+
+def test_imagecalib_llm_records_n_turns(llm_env, synth_state, monkeypatch):
+    """ImageCalib LLM 路径：n_turns/tokens 入 meta。"""
+    from smartrum.agent.flows import nodes
+    from smartrum.agent.flows.nodes import ImageCalibNode
+    from smartrum.agent.react import ReactOutcome
+
+    monkeypatch.setattr(nodes, "run_react", lambda p, t, **k: ReactOutcome(
+        result={"needs_calib": False, "reason": "tabular"}, warnings=[],
+        n_turns=1, tokens_in=50, tokens_out=20, degraded=False))
+
+    ic = ImageCalibNode()
+    shared = synth_state.to_shared_dict()
+    action = ic.post(shared, ic.prep(shared), ic.exec(synth_state))
+    assert action == "default"
+    m = synth_state.meta[-1]
+    assert m.name == "ImageCalib" and m.n_turns == 1 and m.tokens_in == 50
+
+
+# --------------------------------------------------------------------------- #
+# 真实 LLM 路径（非确定性，默认跳过；显式开启才跑）
 # --------------------------------------------------------------------------- #
 @pytest.mark.skipif(
     not os.getenv("SMARTRUM_RUN_LLM_TESTS"),
-    reason="需 SMARTRUM_RUN_LLM_TESTS=1 才跑 LLM 路径（非确定性，默认跳过）",
+    reason="需 SMARTRUM_RUN_LLM_TESTS=1 才跑真实 LLM（非确定性，默认跳过）",
 )
 def test_llm_path_produces_report(xlsx_path):
-    """验收（需 LLM）：有 key 时 AssignNode 走 ReAct，仍产出完整报告。
-
-    注：ReAct 轮数指标当前未写入 NodeMeta（meta 仅有 tokens_in/out），
-    该项指标待后续在 NodeMeta 增加 n_turns 字段后补断言。
-    """
+    """验收（需真实 LLM）：有 key 时 AssignNode 走 ReAct，产出完整报告 + n_turns 入 meta。"""
     from smartrum.agent.flows.pipeline import run_one
 
     if not get_settings().llm_api_key:
@@ -238,3 +391,5 @@ def test_llm_path_produces_report(xlsx_path):
     assert r.report is not None
     am = next(m for m in r.meta if m.name == "Assign")
     assert am.ok
+    assert am.n_turns >= 1, "ReAct 轮数应入 NodeMeta"
+
