@@ -65,6 +65,9 @@ class SharedState(BaseModel):
     detector: str = "sdd"
     quant_form: str = "wt%"
     lod_basis: str = "peak_channel"
+    # 图像来源：UI 已用标定数字化好的 Spectrum（绕过 LoadNode 读文件）。
+    # 表格来源为 None。LoadNode 消费后置空，避免 state.json 重复序列化大数组。
+    preloaded_spectrum: Optional[Spectrum] = None
 
     # 中间产物
     spectrum: Optional[Spectrum] = None

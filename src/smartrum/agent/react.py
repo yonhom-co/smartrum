@@ -9,8 +9,9 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from openai import OpenAI
@@ -29,6 +30,53 @@ class ReactOutcome:
     tokens_in: int
     tokens_out: int
     degraded: bool
+
+
+# --------------------------------------------------------------------------- #
+# 阶段 5 U#12：会话级 token 预算 + on_event 透传（contextvar）
+# run_react 签名不变（mock 测试照过）；ctx 由 run_one 设置，跨 ImageCalib+Assign 累积。
+# --------------------------------------------------------------------------- #
+@dataclass
+class ReactCtx:
+    """一次分析内共享的 ReAct 上下文。
+
+    spent 在 run_react 内随每次 LLM 调用累加；budget_tokens 达限则中止 LLM（degraded 返回，
+    节点降级为确定性归属——不抛、不致分析空）。on_event 供 UI 流式展示思考轨迹。
+    """
+
+    on_event: Optional[Callable[[str, dict], None]] = None
+    budget_tokens: Optional[int] = None
+    spent: int = 0
+    budget_exceeded: bool = False
+    warnings: list[str] = field(default_factory=list)
+
+
+_react_ctx: contextvars.ContextVar[Optional[ReactCtx]] = contextvars.ContextVar(
+    "smartrum_react_ctx", default=None
+)
+
+
+def set_react_ctx(ctx: Optional[ReactCtx]) -> contextvars.Token:
+    """设置当前 contextvar（返回 token 以便 finally 复位）。"""
+    return _react_ctx.set(ctx)
+
+
+def get_react_ctx() -> Optional[ReactCtx]:
+    return _react_ctx.get()
+
+
+def _budget_outcome(
+    ctx: Optional[ReactCtx], tokens_in: int, tokens_out: int, n_turns: int
+) -> ReactOutcome:
+    """预算超限的降级产物（U#12）：不抛，节点据此走确定性兜底。"""
+    warnings: list[str] = []
+    if ctx and ctx.budget_tokens:
+        warnings.append(f"已达 token 预算上限（{ctx.budget_tokens}），中止 LLM 调用并降级")
+    return ReactOutcome(
+        result={"_degraded": True, "reason": "budget_exceeded"},
+        warnings=warnings, n_turns=n_turns,
+        tokens_in=tokens_in, tokens_out=tokens_out, degraded=True,
+    )
 
 
 def _client() -> OpenAI:
@@ -104,6 +152,12 @@ def run_react(
     model = model or settings.main_model
     tools = _to_openai_tools(tool_map)
 
+    # 阶段 5：取 run_one 设置的会话 ctx（on_event 流式 + token 预算）。
+    # ctx 为 None（CLI / 测试 / 无 key）时行为与阶段 3 完全一致。
+    ctx = get_react_ctx()
+    on_event = on_event or (ctx.on_event if ctx else None)
+    prior_spent = ctx.spent if ctx else 0
+
     messages: list[dict] = [{"role": "user", "content": node_prompt}]
 
     tokens_in = tokens_out = 0
@@ -113,6 +167,12 @@ def run_react(
     for attempt in range(max_retries + 1):
         degraded = False
         for _ in range(max_turns):
+            # 预算预检：前序节点（或本轮已花）超限 → 不再调 LLM，降级收口（U#12）
+            if ctx and ctx.budget_tokens and (prior_spent + tokens_in + tokens_out) > ctx.budget_tokens:
+                out = _budget_outcome(ctx, tokens_in, tokens_out, n_turns)
+                ctx.budget_exceeded = True
+                ctx.warnings.extend(out.warnings)
+                return out
             n_turns += 1
             resp = client.chat.completions.create(
                 model=model, messages=messages, tools=tools, max_tokens=4096,
@@ -120,6 +180,14 @@ def run_react(
             usage = resp.usage
             tokens_in += getattr(usage, "prompt_tokens", 0)
             tokens_out += getattr(usage, "completion_tokens", 0)
+            if ctx is not None:
+                ctx.spent = prior_spent + tokens_in + tokens_out
+            # 预算后检：本次调用越线 → 立即收口降级（最多多花一次调用）
+            if ctx and ctx.budget_tokens and ctx.spent > ctx.budget_tokens:
+                out = _budget_outcome(ctx, tokens_in, tokens_out, n_turns)
+                ctx.budget_exceeded = True
+                ctx.warnings.extend(out.warnings)
+                return out
 
             msg = resp.choices[0].message
             # 文本（思考/说明）
@@ -177,4 +245,4 @@ def run_react(
     )
 
 
-__all__ = ["ReactOutcome", "run_react"]
+__all__ = ["ReactCtx", "ReactOutcome", "get_react_ctx", "run_react", "set_react_ctx"]

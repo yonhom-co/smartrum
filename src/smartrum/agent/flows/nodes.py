@@ -54,6 +54,15 @@ class LoadNode(Node):
         return shared["state"]
 
     def exec(self, state: SharedState) -> dict:
+        # 图像来源：UI 已用标定数字化（绕过文件读取），直接采用并保留 source=image /
+        # intensity_unreliable（U#6）。消费后置空，避免 state.json 重复序列化大数组。
+        if state.preloaded_spectrum is not None:
+            sp = state.preloaded_spectrum
+            state.spectrum = sp
+            state.sample_id = sp.sample_id or state.sample_id or (
+                state.input_paths[0] if state.input_paths else "")
+            state.preloaded_spectrum = None
+            return {"ok": True, "source": sp.source.value}
         if not state.input_paths:
             return {"ok": False, "error": "无 input_paths"}
         path = state.input_paths[0]
@@ -91,23 +100,33 @@ class ImageCalibNode(Node):
     def exec(self, state: SharedState) -> dict:
         # 决策节点：跑 ReAct（若有 LLM key）；否则确定性降级（来源感知）
         from smartrum.agent.state import get_settings as _gs
+        sp = state.spectrum
+        # 图像来源且 spectrum 已就绪 = UI 已手填标定数字化 → 标定阶段直通，
+        # 不再让 LLM 判定（避免无谓 token 与误判 needs_calib）。
+        if sp is not None and sp.source.value == "image":
+            return {
+                "result": {"needs_calib": False,
+                           "reason": "图像已 UI 标定数字化，标定直通"},
+                "warnings": [],
+                "degraded": True,
+            }
         if not _gs().llm_api_key:
-            # 无 key：确定性降级——表格来源无需标定直通，图像来源需 UI 手填标定。
-            # PNG 走到这时 Load 未数字化（CLI 一期不数字化图像），spectrum 可能为 None，
-            # 故回退到输入扩展名判图像来源。
-            sp = state.spectrum
+            # 无 key：确定性降级——表格来源直通，图像来源需 UI 手填标定。
             if sp is not None:
-                is_image = sp.source.value == "image"
+                needs = False
+                reason = "表格来源无需标定（确定性降级）"
             else:
                 path = (state.input_paths or [""])[0].lower()
                 is_image = path.endswith((".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"))
+                needs = is_image
+                reason = "图像来源需 UI 手填标定" if is_image \
+                    else "表格来源无需标定（确定性降级）"
             return {
                 "result": {
-                    "needs_calib": is_image,
-                    "reason": "图像来源需 UI 手填标定" if is_image
-                              else "表格来源无需标定（确定性降级）",
+                    "needs_calib": needs,
+                    "reason": reason,
                 },
-                "warnings": (["图像来源需 UI 手填标定，CLI 终止此样品"] if is_image else []),
+                "warnings": (["图像来源需 UI 手填标定，CLI 终止此样品"] if needs else []),
                 "degraded": True,
             }
         tm = make_tool_map(state)

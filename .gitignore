@@ -13,6 +13,8 @@ wheels/
 .env
 .env.*
 !.env.example
+.streamlit/secrets.toml
+!.streamlit/secrets.toml.example
 
 # 生成产物（报告/中间状态/光谱图）
 outputs/

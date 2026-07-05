@@ -6,6 +6,8 @@ BatchFlow 隔离（U#9）：每样品独立 SharedState 实例。
 
 from __future__ import annotations
 
+from typing import Callable, Optional
+
 from pocketflow import Flow
 
 from smartrum.agent.flows.nodes import (
@@ -19,7 +21,9 @@ from smartrum.agent.flows.nodes import (
     RenderNode,
     ReportNode,
 )
+from smartrum.agent.react import ReactCtx, set_react_ctx
 from smartrum.agent.state import SharedState
+from smartrum.models import Spectrum
 
 
 def build_flow() -> Flow:
@@ -58,8 +62,17 @@ def run_one(
     detector: str = "sdd",
     quant_form: str = "wt%",
     lod_basis: str = "peak_channel",
+    preloaded_spectrum: Optional[Spectrum] = None,
+    on_event: Optional[Callable[[str, dict], None]] = None,
+    budget_tokens: Optional[int] = None,
 ) -> SharedState:
-    """跑单个样品分析，返回 SharedState。"""
+    """跑单个样品分析，返回 SharedState。
+
+    preloaded_spectrum：图像来源时，UI 已用标定数字化好的 Spectrum（绕过 LoadNode 读文件，
+    保留 source=image / intensity_unreliable）。表格来源传 None。
+    on_event：决策节点 ReAct 每步事件回调（text/tool_use/tool_result），供 UI 流式展示思考轨迹。
+    budget_tokens：会话级 token 上限（U#12），None=不限；超限则 LLM 调用中止并降级为确定性归属。
+    """
     if isinstance(input_paths, str):
         input_paths = [input_paths]
     state = SharedState(
@@ -68,10 +81,20 @@ def run_one(
         detector=detector,
         quant_form=quant_form,
         lod_basis=lod_basis,
+        preloaded_spectrum=preloaded_spectrum,
     )
     shared = state.to_shared_dict()
     flow = build_flow()
-    flow.run(shared)
+    # 阶段 5：把 on_event + token 预算装进 contextvar，供 run_react 读取（跨节点累积）。
+    needs_ctx = on_event is not None or budget_tokens is not None
+    if needs_ctx:
+        set_react_ctx(ReactCtx(on_event=on_event, budget_tokens=budget_tokens))
+        try:
+            flow.run(shared)
+        finally:
+            set_react_ctx(None)  # 清理，避免同线程下一次分析串台
+    else:
+        flow.run(shared)
     return shared["state"]
 
 

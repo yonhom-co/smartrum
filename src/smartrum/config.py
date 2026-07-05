@@ -31,6 +31,15 @@ class Settings(BaseSettings):
     # 路径
     output_dir: Path = Field(default=Path("outputs"))
 
+    # U#12 用量与成本治理（阶段 5）
+    # 会话级 token 预算上限（每「次分析」）；超限则决策节点中止 LLM 调用并降级。
+    session_budget_tokens: int = Field(default=50000, alias="SMARTRUM_SESSION_BUDGET_TOKENS")
+    # token 价格估算（¥/百万 token，DeepSeek-chat 量级；env 可覆盖）。仅用于成本透明展示。
+    token_price_in_per_mtok: float = Field(default=0.5, alias="SMARTRUM_TOKEN_PRICE_IN")
+    token_price_out_per_mtok: float = Field(default=2.0, alias="SMARTRUM_TOKEN_PRICE_OUT")
+    # UI 鉴权（U#12）：非空时 Streamlit 入口要求密码；空=开发开放模式。
+    ui_password: str = Field(default="", alias="SMARTRUM_UI_PASSWORD")
+
     # 项目根（src/smartrum 的上两级）
     @property
     def project_root(self) -> Path:
@@ -54,3 +63,14 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """单例 Settings（lru_cache 复用，避免重复读 .env）。"""
     return Settings()  # type: ignore[call-arg]
+
+
+def estimate_cost_yuan(tokens_in: int, tokens_out: int, settings: "Settings | None" = None) -> float:
+    """估算单次分析的 LLM 费用（¥，U#12 成本透明）。
+
+    价格取 settings 的每百万 token 单价；tokens 为该次分析各节点累计。
+    仅作估算展示，不计费。
+    """
+    s = settings or get_settings()
+    return round(tokens_in / 1_000_000 * s.token_price_in_per_mtok
+                 + tokens_out / 1_000_000 * s.token_price_out_per_mtok, 4)

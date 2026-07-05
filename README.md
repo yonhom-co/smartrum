@@ -4,7 +4,8 @@
 
 ## 状态
 
-阶段 1：项目骨架与配置。详细路线见 [`开发计划.md`](开发计划.md)，需求见 [`prd.md`](prd.md)。
+阶段 5 完成：Streamlit UI 一键上传→分析→导出 PDF（含图像标定回退、鉴权与成本治理）。
+详细路线见 [`开发计划.md`](开发计划.md)，需求见 [`prd.md`](prd.md)。
 
 ## 技术栈
 
@@ -21,12 +22,32 @@
 # 1. 创建虚拟环境并安装依赖（uv 自动建 .venv，不污染系统/base）
 uv sync
 
-# 2. 配置 API key（Agent 阶段 3 起需要）
+# 2. 配置 API key（Agent 决策节点阶段 3 起需要；无 key 时走确定性降级，M1 仍可达）
 cp .env.example .env
-# 编辑 .env 填入 ANTHROPIC_API_KEY
+# 编辑 .env 填入 DEEPSEEK_API_KEY
 
-# 3. 跑测试（阶段1：骨架占位测试）
+# 3. 跑测试
 uv run pytest
+```
+
+## 运行 UI（阶段 5）
+
+```bash
+uv run streamlit run src/smartrum/app/streamlit_app.py
+```
+
+浏览器打开后：上传 `data/samples/XRF光谱数据.xlsx`（或光谱图 PNG）→ 填样品信息/定量形态/探测器 →
+点「运行分析」（侧栏实时展示 Agent 思考轨迹）→ 查看定性/定量/质控表 → 选模板 → 一键下载 PDF。
+
+- **图像输入**：上传 PNG 后需点 4 个标定点（2 个 X 轴刻度 + 2 个 Y 轴刻度）数字化；Y 轴为对数刻度时勾选（U#5）。
+- **鉴权（U#12）**：`export SMARTRUM_UI_PASSWORD=xxx`，或在 `.streamlit/secrets.toml` 的 `[smartrum] password` 配置。未配置=开发开放模式。
+- **成本治理（U#12）**：默认 50k tokens/次分析预算，超限中止 LLM 并降级为确定性归属；侧栏显示每次 token 消耗与费用估算。
+
+## CLI
+
+```bash
+# Agent 端到端跑单个样品（DAG + 节点内 ReAct）
+uv run python -m smartrum.agent.cli data/samples/XRF光谱数据.xlsx --print --pdf --template default
 ```
 
 ## 项目结构

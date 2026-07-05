@@ -31,6 +31,7 @@ dependencies = [
     "fonttools>=4.51",
     # —— UI（阶段5）——
     "streamlit>=1.36",
+    "streamlit-image-coordinates>=0.1.0",  # 图像标定回退：点击取像素坐标（U#5）
     # —— 测试 ——
     "pytest>=8.2",
     "pytest-mock>=3.14",
