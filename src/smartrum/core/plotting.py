@@ -12,6 +12,13 @@ from typing import Optional
 import matplotlib
 
 matplotlib.use("Agg")  # noqa: E402
+# CJK 字体回退：标题/图例含中文，DejaVu Sans 缺字形会乱码。
+# 列出常见 CJK 字体，matplotlib 取首个可用项；无 CJK 环境退回 DejaVu Sans。
+matplotlib.rcParams["font.sans-serif"] = [
+    "Arial Unicode MS", "PingFang SC", "Heiti TC", "STHeiti",
+    "Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "DejaVu Sans",
+]
+matplotlib.rcParams["axes.unicode_minus"] = False
 import matplotlib.pyplot as plt
 import numpy as np
 

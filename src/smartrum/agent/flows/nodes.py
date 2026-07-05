@@ -1,0 +1,411 @@
+"""PocketFlow 节点：9 个，prep/exec/post + 条件路由 + 半成功契约（U#8）。
+
+普通节点（Load/Baseline/Detect/Quant/QC/Render/Report）：直接调 core 确定性函数，无 LLM。
+决策节点（ImageCalib/Assign）：内部跑 react.run_react，LLM 调工具决策。
+post 返回 action 字符串做条件路由；DAG 顺序即 SOP，LLM 无权改顺序。
+
+注：PocketFlow 0.0.3 用 prep/exec/post（非 action）。exec 返回值传给 post 作 exec_res。
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Optional
+
+from pocketflow import Node
+
+from smartrum.agent.prompts import ASSIGN_PROMPT, IMAGE_CALIB_PROMPT
+from smartrum.agent.react import run_react
+from smartrum.agent.state import NodeMeta, SharedState
+from smartrum.agent.tools import make_tool_map
+from smartrum.core import elements as E
+from smartrum.core.baseline import estimate_baseline, net_spectrum
+from smartrum.core.peaks import detect_peaks
+from smartrum.core.plotting import render_spectrum
+from smartrum.core.qc import compute_qc
+from smartrum.core.quant import quantify
+from smartrum.io.tabular import load_tabular
+from smartrum.models import (
+    AnalysisReport,
+    ConcentrationForm,
+    Confidence,
+    DetectorType,
+    ElementAssignment,
+    LodBasis,
+    SampleInfo,
+)
+
+
+def _cfg(state: SharedState):
+    """从 state 取配置枚举。"""
+    return (
+        DetectorType(state.detector),
+        ConcentrationForm(state.quant_form),
+        LodBasis(state.lod_basis),
+    )
+
+
+# --------------------------------------------------------------------------- #
+# 1. LoadNode
+# --------------------------------------------------------------------------- #
+class LoadNode(Node):
+    def prep(self, shared: dict) -> SharedState:
+        return shared["state"]
+
+    def exec(self, state: SharedState) -> dict:
+        if not state.input_paths:
+            return {"ok": False, "error": "无 input_paths"}
+        path = state.input_paths[0]
+        # 一期：表格来源。图像来源由 ImageCalib 节点处理标定后 load_image。
+        suf = path.lower().rsplit(".", 1)[-1]
+        if suf in {"xlsx", "xls", "csv"}:
+            sp = load_tabular(path)
+            state.spectrum = sp
+            state.sample_id = sp.sample_id or state.sample_id or path
+            return {"ok": True, "source": "tabular"}
+        return {"ok": False, "error": f"图像来源 {path} 需 ImageCalib 节点", "needs_calib": True}
+
+    def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
+        state: SharedState = prep_res
+        t0 = time.time()
+        ok = exec_res.get("ok", False)
+        action = "needs_calib" if (not ok and exec_res.get("needs_calib")) else "default"
+        state.add_meta(NodeMeta(
+            name="Load", ok=ok, action=action,
+            elapsed_s=round(time.time() - t0, 3),
+            warnings=[] if ok else [exec_res.get("error", "load failed")],
+        ))
+        return action  # needs_calib → ImageCalib（一期图像路径，CLI 不支持，UI 处理）
+
+
+# --------------------------------------------------------------------------- #
+# 2. ImageCalibNode（仅图像来源激活）
+# --------------------------------------------------------------------------- #
+class ImageCalibNode(Node):
+    """决策节点：LLM 判断图像标定是否可信。一期：图像来源一律 needs_calib（UI 处理）。"""
+
+    def prep(self, shared: dict) -> SharedState:
+        return shared["state"]
+
+    def exec(self, state: SharedState) -> dict:
+        # 决策节点：跑 ReAct（若有 LLM key）；否则确定性降级（来源感知）
+        from smartrum.agent.state import get_settings as _gs
+        if not _gs().llm_api_key:
+            # 无 key：确定性降级——表格来源无需标定直通，图像来源需 UI 手填标定。
+            # PNG 走到这时 Load 未数字化（CLI 一期不数字化图像），spectrum 可能为 None，
+            # 故回退到输入扩展名判图像来源。
+            sp = state.spectrum
+            if sp is not None:
+                is_image = sp.source.value == "image"
+            else:
+                path = (state.input_paths or [""])[0].lower()
+                is_image = path.endswith((".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"))
+            return {
+                "result": {
+                    "needs_calib": is_image,
+                    "reason": "图像来源需 UI 手填标定" if is_image
+                              else "表格来源无需标定（确定性降级）",
+                },
+                "warnings": (["图像来源需 UI 手填标定，CLI 终止此样品"] if is_image else []),
+                "degraded": True,
+            }
+        tm = make_tool_map(state)
+        outcome = run_react(IMAGE_CALIB_PROMPT, tm, max_turns=4)
+        return {"result": outcome.result, "warnings": outcome.warnings,
+                "degraded": outcome.degraded, "tokens": (outcome.tokens_in, outcome.tokens_out)}
+
+    def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
+        state: SharedState = prep_res
+        t0 = time.time()
+        result = exec_res.get("result", {})
+        warnings = exec_res.get("warnings", [])
+        needs = result.get("needs_calib", True) if result else True
+        if needs:
+            warnings.append("图像来源需 UI 手填标定，CLI 终止此样品")
+        action = "needs_calib" if needs else "default"
+        state.add_meta(NodeMeta(
+            name="ImageCalib", ok=not needs, action=action,
+            elapsed_s=round(time.time() - t0, 3), warnings=warnings,
+        ))
+        return action  # 一期 needs_calib 时无法继续（缺手填标定），返回让 Flow 结束
+
+
+# --------------------------------------------------------------------------- #
+# 3. BaselineNode
+# --------------------------------------------------------------------------- #
+class BaselineNode(Node):
+    def prep(self, shared: dict) -> SharedState:
+        return shared["state"]
+
+    def exec(self, state: SharedState) -> dict:
+        if state.spectrum is None:
+            return {"ok": False, "error": "无 spectrum"}
+        b = estimate_baseline(state.spectrum.counts_np)
+        state.baseline = b.tolist()
+        return {"ok": True, "median_ratio": float(
+            __import__("numpy").median(b / __import__("numpy").clip(state.spectrum.counts_np, 1, None))
+        )}
+
+    def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
+        state: SharedState = prep_res
+        ok = exec_res.get("ok", False)
+        state.add_meta(NodeMeta(
+            name="Baseline", ok=ok,
+            warnings=[] if ok else [exec_res.get("error", "")],
+        ))
+        return "default"
+
+
+# --------------------------------------------------------------------------- #
+# 4. DetectPeaksNode
+# --------------------------------------------------------------------------- #
+class DetectPeaksNode(Node):
+    def prep(self, shared: dict) -> SharedState:
+        return shared["state"]
+
+    def exec(self, state: SharedState) -> dict:
+        if state.spectrum is None or state.baseline is None:
+            return {"ok": False, "error": "缺 spectrum/baseline"}
+        sp = state.spectrum
+        peaks = detect_peaks(sp.energy_np, sp.counts_np, state.baseline_np)
+        state.peaks = peaks
+        return {"ok": True, "n_peaks": len(peaks)}
+
+    def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
+        state: SharedState = prep_res
+        ok = exec_res.get("ok", False)
+        state.add_meta(NodeMeta(name="DetectPeaks", ok=ok,
+                                warnings=[] if ok else [exec_res.get("error", "")]))
+        return "default"
+
+
+# --------------------------------------------------------------------------- #
+# 5. AssignNode（决策节点：LLM 归属）
+# --------------------------------------------------------------------------- #
+class AssignNode(Node):
+    def prep(self, shared: dict) -> SharedState:
+        return shared["state"]
+
+    def exec(self, state: SharedState) -> dict:
+        from smartrum.agent.state import get_settings as _gs
+        if not _gs().llm_api_key:
+            # 无 key：用确定性归属（core.elements.assign_elements）
+            asgn, arts, off = E.assign_elements(
+                state.peaks, energy_uncalibrated=state.spectrum.energy_uncalibrated
+            )
+            state.assignments = asgn
+            state.artifact_peaks = arts
+            state.energy_offset = off
+            return {"ok": True, "degraded": True, "n_assigned": sum(1 for a in asgn if a.element),
+                    "reason": "无 API key，用确定性归属"}
+
+        tm = make_tool_map(state)
+        outcome = run_react(ASSIGN_PROMPT, tm, max_turns=8)
+        result = outcome.result
+        # 把 LLM 结论写回 state
+        if not outcome.degraded:
+            try:
+                state.energy_offset = float(result.get("energy_offset", state.energy_offset))
+                asgn = _parse_assignments(result.get("assignments", []))
+                state.assignments = asgn
+                # 剔除未归属峰无 artifact（保留所有峰占位）
+                state.artifact_peaks = []  # LLM 路径暂不区分 artifact
+                return {"ok": True, "n_assigned": sum(1 for a in asgn if a.element),
+                        "tokens": (outcome.tokens_in, outcome.tokens_out)}
+            except Exception as e:
+                outcome.warnings.append(f"LLM 结论解析失败: {e}，回退确定性")
+        # 降级：确定性归属
+        asgn, arts, off = E.assign_elements(
+            state.peaks, energy_uncalibrated=state.spectrum.energy_uncalibrated
+        )
+        state.assignments = asgn
+        state.artifact_peaks = arts
+        state.energy_offset = off
+        return {"ok": True, "degraded": True, "n_assigned": sum(1 for a in asgn if a.element),
+                "reason": "LLM 降级，用确定性归属", "warnings": outcome.warnings}
+
+    def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
+        state: SharedState = prep_res
+        ok = exec_res.get("ok", False)
+        warnings = exec_res.get("warnings", [])
+        # U#8 半成功：partial 归属留痕
+        n_unassigned = sum(1 for a in state.assignments if a.confidence == Confidence.UNASSIGNED)
+        if n_unassigned:
+            warnings.append(f"{n_unassigned} 个峰未归属（U#8 partial）")
+        state.add_meta(NodeMeta(name="Assign", ok=ok, warnings=warnings))
+        return "default"
+
+
+def _parse_assignments(items: list[dict]) -> list[ElementAssignment]:
+    """把 LLM emit 的归属列表转为 ElementAssignment。"""
+    out = []
+    for it in items:
+        out.append(ElementAssignment(
+            peak_idx=0,  # LLM 路径不直接对应 peak_idx；按 energy 关联
+            element=it.get("element", ""),
+            line=it.get("line", ""),
+            theoretical_kev=float(it.get("theoretical_kev", 0.0)),
+            delta_kev=round(float(it.get("peak_kev", 0.0)) - float(it.get("theoretical_kev", 0.0)), 4),
+            confidence=Confidence(it.get("confidence", "tentative")),
+            consistency_ok=bool(it.get("consistency_ok", True)),
+            note=it.get("note", ""),
+        ))
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# 6. QuantNode（条件路由：tierA/tierB）
+# --------------------------------------------------------------------------- #
+class QuantNode(Node):
+    def prep(self, shared: dict) -> SharedState:
+        return shared["state"]
+
+    def exec(self, state: SharedState) -> dict:
+        if not state.peaks:
+            return {"ok": False, "error": "无 peaks"}
+        detector, form, _ = _cfg(state)
+        # Tier B（有标样）一期未接入；走 Tier A
+        qr = quantify(
+            state.assignments, state.peaks,
+            detector=detector, form=form,
+            intensity_unreliable=(state.spectrum.intensity_unreliable if state.spectrum else False),
+        )
+        state.quant = qr
+        return {"ok": True, "tier": "tier_a", "n": len(qr),
+                "sum": round(sum(q.concentration for q in qr), 2)}
+
+    def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
+        state: SharedState = prep_res
+        ok = exec_res.get("ok", False)
+        warnings = exec_res.get("warnings", [])
+        # U#8：定量 partial（缺灵敏度元素）
+        if ok:
+            n_partial = sum(1 for q in state.quant if not q.detected)
+            if n_partial:
+                warnings.append(f"{n_partial} 元素 <LOD 或无灵敏度（U#8 partial）")
+        state.add_meta(NodeMeta(name="Quant", ok=ok, action=exec_res.get("tier", "tier_a"),
+                                warnings=warnings))
+        return "tier_a"  # 一期固定 Tier A
+
+
+# --------------------------------------------------------------------------- #
+# 7. QCNode
+# --------------------------------------------------------------------------- #
+class QCNode(Node):
+    def prep(self, shared: dict) -> SharedState:
+        return shared["state"]
+
+    def exec(self, state: SharedState) -> dict:
+        if state.spectrum is None or state.baseline is None:
+            return {"ok": False, "error": "缺 spectrum/baseline"}
+        detector, form, lod_basis = _cfg(state)
+        qc = compute_qc(
+            state.spectrum, state.baseline_np, state.peaks,
+            state.assignments, state.quant,
+            detector=detector, lod_basis=lod_basis, form=form,
+        )
+        state.qc = qc
+        return {"ok": True, "overall_confidence": qc.overall_confidence}
+
+    def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
+        state: SharedState = prep_res
+        ok = exec_res.get("ok", False)
+        state.add_meta(NodeMeta(name="QC", ok=ok,
+                                warnings=[] if ok else [exec_res.get("error", "")]))
+        return "default"
+
+
+# --------------------------------------------------------------------------- #
+# 8. RenderNode
+# --------------------------------------------------------------------------- #
+class RenderNode(Node):
+    def prep(self, shared: dict) -> SharedState:
+        return shared["state"]
+
+    def exec(self, state: SharedState) -> dict:
+        if state.spectrum is None:
+            return {"ok": False, "error": "无 spectrum"}
+        from smartrum.config import get_settings
+        s = get_settings()
+        out = s.output_dir / f"{state.sample_id or 'sample'}_agent_spectrum.png"
+        p = render_spectrum(
+            state.spectrum, baseline=state.baseline_np,
+            peaks=state.peaks, assignments=state.assignments,
+            out_path=out, energy_offset_applied=state.energy_offset,
+        )
+        state.plot_path = str(p)
+        return {"ok": True, "path": str(p)}
+
+    def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
+        state: SharedState = prep_res
+        ok = exec_res.get("ok", False)
+        state.add_meta(NodeMeta(name="Render", ok=ok,
+                                warnings=[] if ok else [exec_res.get("error", "")]))
+        return "default"
+
+
+# --------------------------------------------------------------------------- #
+# 9. ReportNode（校验前置齐全，组装 AnalysisReport）
+# --------------------------------------------------------------------------- #
+class ReportNode(Node):
+    def prep(self, shared: dict) -> SharedState:
+        return shared["state"]
+
+    def exec(self, state: SharedState) -> dict:
+        # 前置校验：缺则失败（SOP 防跳步）
+        missing = []
+        if state.spectrum is None: missing.append("spectrum")
+        if state.baseline is None: missing.append("baseline")
+        if not state.peaks: missing.append("peaks")
+        if not state.assignments: missing.append("assignments")
+        if not state.quant: missing.append("quant")
+        if state.qc is None: missing.append("qc")
+        if state.plot_path is None: missing.append("plot")
+        if missing:
+            return {"ok": False, "error": f"前置缺失: {missing}", "missing": missing}
+
+        detector, form, _ = _cfg(state)
+        report = AnalysisReport(
+            sample=SampleInfo(
+                sample_id=state.sample_id,
+                source=state.spectrum.source,
+                input_paths=state.input_paths,
+                detector=detector,
+                quant_form=form,
+                notes=state.spectrum.notes,
+            ),
+            spectrum=state.spectrum,
+            baseline=state.baseline,
+            peaks=state.peaks,
+            assignments=state.assignments,
+            quant=state.quant,
+            qc=state.qc,
+            artifact_peaks=state.artifact_peaks,
+            plot_path=state.plot_path,
+        )
+        state.report = report
+        # 落盘 state.json（断点续跑 / 评测回放）
+        from smartrum.config import get_settings
+        s = get_settings()
+        state.save(s.output_dir / f"{state.sample_id or 'sample'}_state.json")
+        return {"ok": True}
+
+    def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
+        state: SharedState = prep_res
+        ok = exec_res.get("ok", False)
+        state.add_meta(NodeMeta(name="Report", ok=ok,
+                                warnings=[] if ok else [exec_res.get("error", "")]))
+        return "default"
+
+
+__all__ = [
+    "AssignNode",
+    "BaselineNode",
+    "DetectPeaksNode",
+    "ImageCalibNode",
+    "LoadNode",
+    "QCNode",
+    "QuantNode",
+    "RenderNode",
+    "ReportNode",
+]

@@ -8,3 +8,14 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Secrets（切勿提交真实 key）
+.env
+.env.*
+!.env.example
+
+# 生成产物（报告/中间状态/光谱图）
+outputs/
+
+# Test cache
+.pytest_cache/

@@ -22,10 +22,11 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # Anthropic
-    anthropic_api_key: str = Field(default="", alias="ANTHROPIC_API_KEY")
-    main_model: str = Field(default="claude-sonnet-5")
-    lite_model: str = Field(default="claude-haiku-4-5-20251001")
+    # LLM（DeepSeek 官方，OpenAI 兼容协议）
+    llm_api_key: str = Field(default="", alias="DEEPSEEK_API_KEY")
+    llm_base_url: str = Field(default="https://api.deepseek.com", alias="DEEPSEEK_BASE_URL")
+    main_model: str = Field(default="deepseek-v4-flash")
+    lite_model: str = Field(default="deepseek-v4-flash")
 
     # 路径
     output_dir: Path = Field(default=Path("outputs"))
