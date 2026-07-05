@@ -1,0 +1,61 @@
+[project]
+name = "smartrum"
+version = "0.1.0"
+description = "LLM Agent 驱动的光谱分析系统（XRF）：从数据输入到 PDF 报告全流程自主"
+requires-python = ">=3.12"
+readme = "README.md"
+dependencies = [
+    # —— 立即需要（骨架/配置）——
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "python-dotenv>=1.0",
+    # —— 领域内核（阶段2逐步装，此处先声明）——
+    "numpy>=1.26",
+    "scipy>=1.13",
+    "pandas>=2.2",
+    "openpyxl>=3.1",
+    "matplotlib>=3.8",
+    # —— 图像数字化（阶段2）——
+    "opencv-python>=4.9",
+    "scikit-image>=0.23",
+    "pytesseract>=0.3.10",
+    # —— 谱线库（阶段2；若 C 装失败可退化为静态 lines.json）——
+    "xraylib>=4.1",
+    # —— Agent 编排（阶段3）——
+    "anthropic>=0.34",
+    # PocketFlow PyPI 仅到 0.0.3；若版本滞后可 vendoring ~100 行核心到 src/smartrum/agent/_pocketflow.py
+    "pocketflow>=0.0.3",
+    # —— 报告（阶段4）——
+    "jinja2>=3.1",
+    "weasyprint>=62",
+    "fonttools>=4.51",
+    # —— UI（阶段5）——
+    "streamlit>=1.36",
+    # —— 测试 ——
+    "pytest>=8.2",
+    "pytest-mock>=3.14",
+]
+
+[project.optional-dependencies]
+# 阶段2-5 重依赖按需安装，避免阶段1被系统库编译卡住
+dev = [
+    "pytest>=8.2",
+    "pytest-mock>=3.14",
+    "ruff>=0.5",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/smartrum"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
