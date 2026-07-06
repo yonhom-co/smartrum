@@ -83,8 +83,9 @@ def tool_check_consistency(
     if comp is None:
         return _ok(has_companion_formula=False, note="无伴线公式，不惩罚")
     comp_name, comp_kev, ratio_theory = comp
-    # 在峰列表找伴线（容差随 offset 放宽）
-    tol = 0.15 * (2.0 if state.energy_uncalibrated else 1.0)
+    # 在峰列表找伴线（容差随 offset 放宽；未标定能量时再 ×2）
+    uncalib = state.spectrum is not None and state.spectrum.energy_uncalibrated
+    tol = 0.15 * (2.0 if uncalib else 1.0)
     peaks_by_e = sorted(state.peaks, key=lambda p: p.center_kev)
     nearby = [p for p in peaks_by_e if abs(p.center_kev - comp_kev) <= tol * 1.8]
     if not nearby:

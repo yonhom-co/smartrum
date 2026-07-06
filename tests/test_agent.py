@@ -46,6 +46,157 @@ def png_path() -> str:
 
 
 # --------------------------------------------------------------------------- #
+# tool_check_consistency 回归
+# 曾因访问 state.energy_uncalibrated（实为 state.spectrum.energy_uncalibrated）
+# 每次 raise AttributeError → execute_tool 回 {ok:false}，LLM 无法自修正。
+# --------------------------------------------------------------------------- #
+def _state_with_fe_peaks(uncalibrated: bool = False):
+    from smartrum.agent.state import SharedState
+    from smartrum.models import DataSource, Peak, Spectrum
+
+    return SharedState(
+        sample_id="t",
+        spectrum=Spectrum(
+            sample_id="t",
+            energy_kev=[0.0, 1.0, 2.0],
+            counts=[1.0, 1.0, 1.0],
+            source=DataSource.TABULAR,
+            energy_uncalibrated=uncalibrated,
+        ),
+        peaks=[
+            Peak(index=0, center_kev=6.40, height=1000.0, fwhm_kev=0.15,
+                 area=150.0, net_counts=1500.0, snr=100.0, local_noise_std=10.0),
+            Peak(index=1, center_kev=7.06, height=135.0, fwhm_kev=0.15,
+                 area=20.0, net_counts=200.0, snr=13.0, local_noise_std=10.0),
+        ],
+        energy_offset=0.0,
+    )
+
+
+def test_tool_check_consistency_fe_ka_kb_passes():
+    """Fe Kα+Kβ 比例合理 → consistent=True；回归：不再因 energy_uncalibrated 崩溃。"""
+    from smartrum.agent.tools import tool_check_consistency
+
+    out = tool_check_consistency(_state_with_fe_peaks(uncalibrated=False),
+                                 peak_kev=6.40, element="Fe", line="Ka1")
+    assert out["ok"], out
+    assert out["consistent"] is True
+    assert out["companion"] == "Kb1"
+
+
+def test_tool_check_consistency_image_uncalibrated_no_crash():
+    """图像来源 energy_uncalibrated=True 走容差放宽分支，不再 AttributeError。"""
+    from smartrum.agent.tools import tool_check_consistency
+
+    out = tool_check_consistency(_state_with_fe_peaks(uncalibrated=True),
+                                 peak_kev=6.40, element="Fe", line="Ka1")
+    assert out["ok"], out
+
+
+def test_tool_check_consistency_peaks_not_ready():
+    """peaks 未就绪时早返回，不触达 spectrum 访问。"""
+    from smartrum.agent.state import SharedState
+    from smartrum.agent.tools import tool_check_consistency
+
+    out = tool_check_consistency(SharedState(sample_id="t"),
+                                 peak_kev=6.40, element="Fe", line="Ka1")
+    assert out["ok"] is False
+    assert "未就绪" in out["error"]
+
+
+# --------------------------------------------------------------------------- #
+# 其余工具 + 分发层（make_tool_map/execute_tool）回归
+# 这层之前零覆盖，tool_check_consistency 的 bug 因此漏网。
+# --------------------------------------------------------------------------- #
+def test_tool_inspect_spectrum_summary():
+    from smartrum.agent.tools import tool_inspect_spectrum
+
+    out = tool_inspect_spectrum(_state_with_fe_peaks())
+    assert out["ok"], out
+    assert out["source"] == "tabular"
+    assert out["energy_uncalibrated"] is False
+    assert isinstance(out["top_peaks"], list) and out["top_peaks"]
+
+
+def test_tool_inspect_spectrum_no_spectrum_errors():
+    from smartrum.agent.state import SharedState
+    from smartrum.agent.tools import tool_inspect_spectrum
+
+    out = tool_inspect_spectrum(SharedState(sample_id="t"))  # spectrum=None
+    assert out["ok"] is False
+    assert "spectrum" in out["error"]
+
+
+def test_tool_query_lines_fe_in_range():
+    from smartrum.agent.tools import tool_query_lines
+
+    out = tool_query_lines(_state_with_fe_peaks(), emin=6.3, emax=6.6, series="K")
+    assert out["ok"], out
+    assert out["count"] > 0
+    assert "Fe" in {ln["el"] for ln in out["lines"]}
+
+
+def test_tool_inspect_image_calibration_tabular():
+    from smartrum.agent.tools import tool_inspect_image_calibration
+
+    out = tool_inspect_image_calibration(_state_with_fe_peaks())
+    assert out["ok"] and out["needs_calib"] is False
+
+
+def test_tool_read_state_allowed_keys_all_ok():
+    from smartrum.agent.tools import tool_read_state
+
+    st = _state_with_fe_peaks()
+    for key in ["energy_offset", "peaks_summary", "assignments_summary",
+                "quant_summary", "qc_summary"]:
+        out = tool_read_state(st, key)
+        assert out["ok"], (key, out)
+
+
+def test_tool_read_state_disallowed_key_rejected():
+    from smartrum.agent.tools import tool_read_state
+
+    out = tool_read_state(_state_with_fe_peaks(), key="spectrum")
+    assert out["ok"] is False
+
+
+def test_tool_write_state_energy_offset_ok():
+    from smartrum.agent.tools import tool_write_state
+
+    st = _state_with_fe_peaks()
+    out = tool_write_state(st, key="energy_offset", value=0.05)
+    assert out["ok"], out
+    assert st.energy_offset == 0.05
+
+
+def test_tool_write_state_non_writable_rejected():
+    from smartrum.agent.tools import tool_write_state
+
+    out = tool_write_state(_state_with_fe_peaks(), key="peaks", value=[])
+    assert out["ok"] is False
+
+
+def test_execute_tool_dispatch_unknown_and_exception_soft_fail():
+    """分发层：未知工具/异常都软失败回 {ok:false}，不抛（覆盖零覆盖层）。"""
+    from smartrum.agent.tools import execute_tool, make_tool_map
+
+    tm = make_tool_map(_state_with_fe_peaks())
+    assert set(tm) == {"inspect_spectrum", "query_lines", "check_consistency",
+                       "inspect_image_calibration", "read_state", "write_state"}
+
+    # 正常分发
+    assert execute_tool(tm, "inspect_spectrum", {})["ok"]
+
+    # 拼错名 → 未知工具
+    out = execute_tool(tm, "check_consistancy", {})
+    assert out["ok"] is False and "未知工具" in out["error"]
+
+    # 缺必填参 → 异常被兜成 ok:false（不抛出）
+    out = execute_tool(tm, "check_consistency", {})
+    assert out["ok"] is False and "执行失败" in out["error"]
+
+
+# --------------------------------------------------------------------------- #
 # 契约常量
 # --------------------------------------------------------------------------- #
 def test_partial_contract_constants():
