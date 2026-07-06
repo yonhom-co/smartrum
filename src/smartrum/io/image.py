@@ -107,8 +107,10 @@ def _trace_and_map(img: np.ndarray, cal: Calibration) -> tuple[np.ndarray, np.nd
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     sat = hsv[:, :, 1]
     val = hsv[:, :, 2]
-    # 饱和度较高 + 不太亮 → 曲线像素候选
-    curve_mask = (sat > 60) & (val > 40) & (val < 240)
+    # 饱和度较高 + 不太暗 → 曲线像素候选。
+    # 注：不加 val<240 —— 纯红/纯蓝等高亮饱和色 V≈254 会被误剔（回归样本曲线即纯红）。
+    # 白背景 sat≈0 已被 sat>60 排除；黑背景 val≈0 已被 val>40 排除。
+    curve_mask = (sat > 60) & (val > 40)
 
     # 绘图区 = X/Y 标定点的范围
     x_lo, x_hi = sorted((cal.x_px0, cal.x_px1))

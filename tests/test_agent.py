@@ -393,3 +393,37 @@ def test_llm_path_produces_report(xlsx_path):
     assert am.ok
     assert am.n_turns >= 1, "ReAct 轮数应入 NodeMeta"
 
+
+# --------------------------------------------------------------------------- #
+# 6.3 Agent 评测：SOP/报告/QC 完整性 + 平均轮数/token → eval.json
+# --------------------------------------------------------------------------- #
+def test_eval_writes_eval_json(det, xlsx_path, tmp_path):
+    """run_eval 跑 N 次，写 eval.json，断言 SOP 完整/不跳 QC/report 齐全 + 平均指标。"""
+    import json
+
+    from smartrum.eval import run_eval
+
+    summary = run_eval(n=3, input_path=xlsx_path, out_path=tmp_path / "eval.json")
+
+    # 整体断言（6.3：每次都按 SOP 完成、不跳 QC、report 字段齐全）
+    assert summary["n"] == 3
+    assert summary["all_sop_complete"], "应有 run 未完成全 SOP"
+    assert summary["no_qc_skipped"], "应有 run 跳过 QC"
+    assert summary["all_report_complete"], "应有 run report 字段不全"
+    assert summary["llm_mode"] is False  # det 强制确定性
+
+    # 平均指标字段（计划要求记录平均轮数/token）
+    for k in ("avg_n_turns", "avg_tokens_in", "avg_tokens_out", "total_tokens",
+              "estimated_cost_yuan", "avg_wall_s"):
+        assert k in summary
+
+    p = tmp_path / "eval.json"
+    assert p.exists()
+    data = json.loads(p.read_text(encoding="utf-8"))
+    assert len(data["runs"]) == 3
+    for r in data["runs"]:
+        assert r["sop_complete"]
+        assert r["report_complete"]
+        assert r["no_qc_skip"]
+        assert r["qc_present"]
+

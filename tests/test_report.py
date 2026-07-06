@@ -109,17 +109,22 @@ def test_available_templates_lists_default_and_custom():
 # PDF（WeasyPrint 端到端）
 # --------------------------------------------------------------------------- #
 def test_render_pdf_default_valid_with_chinese(ctx, tmp_path):
-    """默认模板出 PDF：合法 %PDF、多页、文本层含全部 PRD 区块中文。"""
-    from pypdf import PdfReader
-    from smartrum.report.render import render_pdf
+    """默认模板出 PDF：合法 %PDF、多页、文本层含全部 PRD 区块中文。
 
-    out = render_pdf(ctx, template="default", out_path=tmp_path / "default.pdf")
-    assert out.exists()
-    raw = out.read_bytes()
+    PDF 渲染在子进程隔离执行（见 _pdf.isolated_render_pdf）：规避 macOS 上主进程
+    累积 C 扩展状态后 pango get_first_line 偶发 segfault。
+    """
+    import io
+
+    from pypdf import PdfReader
+
+    from tests._pdf import isolated_render_pdf
+
+    raw = isolated_render_pdf(ctx, "default")
     assert raw[:4] == b"%PDF", "非合法 PDF"
     assert len(raw) > 50_000  # 字体+图内嵌，不会太小
 
-    txt = "\n".join(p.extract_text() for p in PdfReader(str(out)).pages)
+    txt = "\n".join(p.extract_text() for p in PdfReader(io.BytesIO(raw)).pages)
     for section in ["XRF 光谱分析报告", "样品编号", "定性分析结果",
                     "定量分析结果", "质控信息", "检出限"]:
         assert section in txt, f"PDF 文本层缺: {section}（中文未正常落地）"
@@ -127,12 +132,15 @@ def test_render_pdf_default_valid_with_chinese(ctx, tmp_path):
 
 def test_render_pdf_custom_template(ctx, tmp_path):
     """换 custom 模板仍出合法 PDF、数据齐全。"""
-    from pypdf import PdfReader
-    from smartrum.report.render import render_pdf
+    import io
 
-    out = render_pdf(ctx, template="custom", out_path=tmp_path / "custom.pdf")
-    assert out.read_bytes()[:4] == b"%PDF"
-    txt = "\n".join(p.extract_text() for p in PdfReader(str(out)).pages)
+    from pypdf import PdfReader
+
+    from tests._pdf import isolated_render_pdf
+
+    raw = isolated_render_pdf(ctx, "custom")
+    assert raw[:4] == b"%PDF"
+    txt = "\n".join(p.extract_text() for p in PdfReader(io.BytesIO(raw)).pages)
     assert ctx["sample"]["sample_id"] in txt
     # custom 是简版双栏，标题带「简版报告」
     assert "简版报告" in txt

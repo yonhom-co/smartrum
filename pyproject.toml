@@ -50,6 +50,10 @@ dev = [
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[project.scripts]
+# uv sync 后：smartrum analyze <path> / smartrum serve / smartrum eval
+smartrum = "smartrum.cli:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/smartrum"]
 
