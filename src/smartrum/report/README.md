@@ -52,6 +52,12 @@ CLI：`python -m smartrum.agent.cli data/samples/XRF光谱数据.xlsx --pdf`
 ### `summary`
 - `n_elements` `n_quant` `n_peaks` `n_artifacts` `quant_sum` `tier` `tier_label`
 
+### `interpretation`（LLM 数据解读，可能为 `None`）
+- 由 `InterpretNode` 调 LLM 基于定性/定量/质控结果产出（报告末尾「数据解读与发现」节）。
+- `None` 时该节省略（无 API key / token 预算超限 / LLM 解析失败 → 降级省略，并在 `state.meta` 留 warning）。
+- 字段：`overview`（str，一段总体解读）`findings`（list[str]，关键发现）
+  `anomalies`（list[str]，异常/注意事项）`degraded`（bool）`note`（str）。
+
 ### 注入字段（render 自动加，模板直接用）
 - `font_b64`：子集字体的 `data:font/truetype;base64,...` URI。
 

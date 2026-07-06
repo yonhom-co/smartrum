@@ -212,14 +212,14 @@ def test_partial_contract_constants():
 # SOP 顺序与确定性兜底（阶段 3 出口验收）
 # --------------------------------------------------------------------------- #
 def test_pipeline_sop_order_tabular(det, xlsx_path):
-    """表格来源跑完整 9 节点 SOP，顺序即图结构。"""
+    """表格来源跑完整 10 节点 SOP，顺序即图结构。"""
     from smartrum.agent.flows.pipeline import run_one
 
     r = run_one([xlsx_path])
     names = [m.name for m in r.meta]
     assert names == [
         "Load", "ImageCalib", "Baseline", "DetectPeaks",
-        "Assign", "Quant", "QC", "Render", "Report",
+        "Assign", "Quant", "QC", "Render", "Interpret", "Report",
     ]
     assert all(m.ok for m in r.meta), [(m.name, m.ok, m.warnings) for m in r.meta if not m.ok]
 
@@ -523,6 +523,116 @@ def test_imagecalib_llm_records_n_turns(llm_env, synth_state, monkeypatch):
     assert action == "default"
     m = synth_state.meta[-1]
     assert m.name == "ImageCalib" and m.n_turns == 1 and m.tokens_in == 50
+
+
+# --------------------------------------------------------------------------- #
+# InterpretNode（LLM 数据解读，报告末尾段落）
+# --------------------------------------------------------------------------- #
+def test_interpret_node_no_key_skips(det, xlsx_path):
+    """无 API key：interpretation=None + meta 留 warning，流程不挂。"""
+    from smartrum.agent.flows.pipeline import run_one
+
+    r = run_one([xlsx_path])
+    assert r.interpretation is None
+    m = next(x for x in r.meta if x.name == "Interpret")
+    assert any("无 API key" in w for w in m.warnings)
+
+
+def test_interpret_node_llm_path_mocked(llm_env, synth_state, monkeypatch):
+    """有 key（mock run_react）：emit_result → Interpretation 正确解析回写。"""
+    from smartrum.agent.flows import nodes
+    from smartrum.agent.flows.nodes import InterpretNode
+    from smartrum.agent.react import ReactOutcome
+
+    monkeypatch.setattr(nodes, "run_react", lambda p, t, **k: ReactOutcome(
+        result={"overview": "Fe 为主量元素，谱线自洽性良好。",
+                "findings": ["Kβ/Kα 比例 0.144 与理论 0.135 吻合，归属可信"],
+                "anomalies": ["能量轴未标定，定量仅供参考"]},
+        warnings=[], n_turns=1, tokens_in=120, tokens_out=80, degraded=False))
+
+    shared = synth_state.to_shared_dict()
+    nd = InterpretNode()
+    exec_res = nd.exec(synth_state)
+    nd.post(shared, nd.prep(shared), exec_res)
+
+    assert exec_res["ok"] and not exec_res["degraded"]
+    assert synth_state.interpretation is not None
+    assert "Fe 为主量" in synth_state.interpretation.overview
+    assert synth_state.interpretation.findings == ["Kβ/Kα 比例 0.144 与理论 0.135 吻合，归属可信"]
+    assert synth_state.interpretation.anomalies == ["能量轴未标定，定量仅供参考"]
+    m = synth_state.meta[-1]
+    assert m.name == "Interpret" and m.n_turns == 1 and m.tokens_in == 120
+
+
+def test_interpret_node_empty_emit_degrades(llm_env, synth_state, monkeypatch):
+    """LLM 未产出 overview/findings → 降级（interpretation=None），不抛。"""
+    from smartrum.agent.flows import nodes
+    from smartrum.agent.flows.nodes import InterpretNode
+    from smartrum.agent.react import ReactOutcome
+
+    monkeypatch.setattr(nodes, "run_react", lambda p, t, **k: ReactOutcome(
+        result={"overview": "", "findings": [], "anomalies": []},
+        warnings=[], n_turns=1, tokens_in=10, tokens_out=5, degraded=False))
+
+    nd = InterpretNode()
+    exec_res = nd.exec(synth_state)
+    assert exec_res["ok"] and exec_res["degraded"]
+    assert synth_state.interpretation is None
+
+
+def test_interpret_node_passes_budget_exempt(llm_env, synth_state, monkeypatch):
+    """InterpretNode 对 run_react 传 budget_exempt=True（不被 Assign 烧掉的预算挤掉）。"""
+    from smartrum.agent.flows import nodes
+    from smartrum.agent.flows.nodes import InterpretNode
+    from smartrum.agent.react import ReactOutcome
+
+    captured = {}
+
+    def fake(prompt, tool_map, **kw):
+        captured.update(kw)
+        return ReactOutcome(result={"overview": "x", "findings": []}, warnings=[],
+                            n_turns=1, tokens_in=10, tokens_out=5, degraded=False)
+
+    monkeypatch.setattr(nodes, "run_react", fake)
+    InterpretNode().exec(synth_state)
+    assert captured.get("budget_exempt") is True
+
+
+def _fake_emit_client():
+    """假 OpenAI client：第一次调用即 emit_result。"""
+    import json
+    from types import SimpleNamespace as NS
+
+    def create(**kw):
+        msg = NS(
+            content=None,
+            tool_calls=[NS(id="c1", type="function", function=NS(
+                name="emit_result",
+                arguments=json.dumps({"result": {"overview": "x", "findings": ["a"]},
+                                       "warnings": []})))],
+        )
+        return NS(choices=[NS(message=msg)],
+                  usage=NS(prompt_tokens=100, completion_tokens=10))
+
+    return NS(chat=NS(completions=NS(create=create)))
+
+
+def test_run_react_budget_exempt_ignores_limit(llm_env, monkeypatch):
+    """budget_exempt=True：预算已超仍跑完 emit；False：超预算降级。"""
+    import smartrum.agent.react as R
+    from smartrum.agent.react import ReactCtx, run_react, set_react_ctx
+
+    monkeypatch.setattr(R, "_client", lambda: _fake_emit_client())
+    set_react_ctx(ReactCtx(budget_tokens=1))  # 必然超
+    try:
+        out_exempt = run_react("p", {}, budget_exempt=True)
+        assert not out_exempt.degraded
+        assert out_exempt.result == {"overview": "x", "findings": ["a"]}
+        # 不 exempt → 累计已超 1，pre-check 立即降级
+        out_gated = run_react("p", {}, budget_exempt=False)
+        assert out_gated.degraded
+    finally:
+        set_react_ctx(None)
 
 
 # --------------------------------------------------------------------------- #

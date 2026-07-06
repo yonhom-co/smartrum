@@ -9,12 +9,13 @@ post 返回 action 字符串做条件路由；DAG 顺序即 SOP，LLM 无权改�
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any, Optional
 
 from pocketflow import Node
 
-from smartrum.agent.prompts import ASSIGN_PROMPT, IMAGE_CALIB_PROMPT
+from smartrum.agent.prompts import ASSIGN_PROMPT, IMAGE_CALIB_PROMPT, INTERPRET_PROMPT
 from smartrum.agent.react import run_react
 from smartrum.agent.state import NodeMeta, SharedState
 from smartrum.agent.tools import make_tool_map
@@ -31,6 +32,7 @@ from smartrum.models import (
     Confidence,
     DetectorType,
     ElementAssignment,
+    Interpretation,
     LodBasis,
     Peak,
     SampleInfo,
@@ -432,6 +434,7 @@ class ReportNode(Node):
             qc=state.qc,
             artifact_peaks=state.artifact_peaks,
             plot_path=state.plot_path,
+            interpretation=state.interpretation,
         )
         state.report = report
         # 落盘 state.json（断点续跑 / 评测回放）
@@ -448,11 +451,113 @@ class ReportNode(Node):
         return "default"
 
 
+def _interpret_data(state: SharedState) -> dict:
+    """把分析结果拍成紧凑 dict 供解读 prompt 内嵌（只读，禁造源头）。"""
+    sp = state.spectrum
+    qc = state.qc
+    return {
+        "sample_id": state.sample_id,
+        "source": sp.source.value if sp else None,
+        "energy_uncalibrated": sp.energy_uncalibrated if sp else None,
+        "intensity_unreliable": sp.intensity_unreliable if sp else None,
+        "n_peaks": len(state.peaks),
+        "energy_offset": state.energy_offset,
+        "n_unassigned": sum(1 for a in state.assignments
+                            if a.confidence == Confidence.UNASSIGNED),
+        "assignments": [
+            {"element": a.element, "line": a.line,
+             "theoretical_kev": round(a.theoretical_kev, 3),
+             "delta_kev": round(a.delta_kev, 3),
+             "confidence": a.confidence.value,
+             "consistency_ok": a.consistency_ok, "note": a.note}
+            for a in state.assignments if a.element
+        ],
+        "quant": [
+            {"element": q.element, "concentration": round(q.concentration, 4),
+             "form": q.form.value, "tier": q.tier.value,
+             "detected": q.detected, "note": q.note}
+            for q in state.quant
+        ],
+        "qc": ({
+            "overall_confidence": round(qc.overall_confidence, 3),
+            "calibration_note": qc.calibration_note,
+            "elements": [
+                {"element": e.element, "lod": round(e.lod, 5),
+                 "confidence": round(e.confidence, 3),
+                 "detected": e.detected, "note": e.note}
+                for e in qc.elements
+            ],
+        } if qc else None),
+        "artifact_peaks": [
+            {"center_kev": round(p.center_kev, 3), "height": round(p.height, 1)}
+            for p in state.artifact_peaks
+        ],
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 10. InterpretNode（决策节点：LLM 数据解读，报告末尾段落）
+# --------------------------------------------------------------------------- #
+class InterpretNode(Node):
+    """LLM 基于已确定结果产出 overview/findings/anomalies。
+
+    无 key / 预算超限 / 解析失败 → interpretation=None + warning（节略去，不致流程失败）。
+    复用 run_react（空 tool_map，仅 emit_result）：数据内嵌 prompt，LLM 一轮收口。
+    """
+
+    def prep(self, shared: dict) -> SharedState:
+        return shared["state"]
+
+    def exec(self, state: SharedState) -> dict:
+        from smartrum.agent.state import get_settings as _gs
+        s = _gs()
+        if not s.llm_api_key:
+            return {"ok": True, "degraded": True, "reason": "无 API key，跳过 LLM 解读"}
+
+        data = json.dumps(_interpret_data(state), ensure_ascii=False)
+        prompt = INTERPRET_PROMPT.replace("__DATA__", data)
+        outcome = run_react(prompt, {}, model=s.lite_model, max_turns=3,
+                            budget_exempt=True)
+        tk = (outcome.tokens_in, outcome.tokens_out)
+        if outcome.degraded:
+            reason = "LLM 降级：" + "; ".join(outcome.warnings) if outcome.warnings else "ReAct 未收口"
+            return {"ok": True, "degraded": True, "reason": reason, "tokens": tk}
+        try:
+            r = outcome.result or {}
+            interp = Interpretation(
+                overview=str(r.get("overview", "")).strip(),
+                findings=[str(x) for x in (r.get("findings") or [])],
+                anomalies=[str(x) for x in (r.get("anomalies") or [])],
+            )
+            if not interp.overview and not interp.findings:
+                raise ValueError("LLM 未产出 overview/findings")
+            state.interpretation = interp
+            return {"ok": True, "degraded": False, "tokens": tk, "n_turns": outcome.n_turns}
+        except Exception as e:
+            return {"ok": True, "degraded": True,
+                    "reason": f"LLM 结论解析失败: {e}", "tokens": tk}
+
+    def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
+        state: SharedState = prep_res
+        warnings: list[str] = []
+        if exec_res.get("degraded"):
+            warnings.append(exec_res.get("reason", "Interpret 降级"))
+        tk = exec_res.get("tokens", (0, 0))
+        state.add_meta(NodeMeta(
+            name="Interpret", ok=True, action="default",
+            tokens_in=int(tk[0]), tokens_out=int(tk[1]),
+            n_turns=int(exec_res.get("n_turns", 0)),
+            warnings=warnings,
+        ))
+        return "default"
+
+
 __all__ = [
     "AssignNode",
     "BaselineNode",
     "DetectPeaksNode",
     "ImageCalibNode",
+    "InterpretNode",
     "LoadNode",
     "QCNode",
     "QuantNode",

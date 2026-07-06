@@ -177,5 +177,27 @@
   {% endif %}
 </section>
 
+{# ── 数据解读与发现（LLM 基于上方分析结果生成）── #}
+{% if interpretation %}
+<section class="section">
+  <h2>数据解读与发现</h2>
+  <p class="muted">由大模型基于上方分析结果生成，仅供解读参考；定量/定性以各表为准。</p>
+  <p>{{ interpretation.overview }}</p>
+  {% if interpretation.findings %}
+  <h3>关键发现</h3>
+  <ul>
+    {% for f in interpretation.findings %}<li>{{ f }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% if interpretation.anomalies %}
+  <h3>异常与注意事项</h3>
+  <ul>
+    {% for a in interpretation.anomalies %}<li>{{ a }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% if interpretation.degraded %}<p class="muted">{{ interpretation.note or '解读已降级' }}</p>{% endif %}
+</section>
+{% endif %}
+
 </body>
 </html>

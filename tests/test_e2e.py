@@ -88,7 +88,7 @@ def test_e2e_xlsx_full_pipeline(det):
     names = [m.name for m in state.meta]
     assert names == [
         "Load", "ImageCalib", "Baseline", "DetectPeaks",
-        "Assign", "Quant", "QC", "Render", "Report",
+        "Assign", "Quant", "QC", "Render", "Interpret", "Report",
     ]
     assert all(m.ok for m in state.meta)
     _assert_main_elements(state)
@@ -113,7 +113,7 @@ def test_e2e_image_full_pipeline(det):
     names = [m.name for m in state.meta]
     assert names == [
         "Load", "ImageCalib", "Baseline", "DetectPeaks",
-        "Assign", "Quant", "QC", "Render", "Report",
+        "Assign", "Quant", "QC", "Render", "Interpret", "Report",
     ]
     assert all(m.ok for m in state.meta)
     # 图像来源标记保留（U#6）

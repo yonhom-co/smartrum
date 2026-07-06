@@ -1,4 +1,4 @@
-"""流组装：Load>>ImageCalib>>Baseline>>Detect>>Assign>>Quant>>QC>>Render>>Report。
+"""流组装：Load>>ImageCalib>>Baseline>>Detect>>Assign>>Quant>>QC>>Render>>Interpret>>Report。
 
 DAG 顺序即 SOP，LLM 无权改。条件路由：Load/ImageCalib 对图像来源跳 needs_calib。
 BatchFlow 隔离（U#9）：每样品独立 SharedState 实例。
@@ -15,6 +15,7 @@ from smartrum.agent.flows.nodes import (
     BaselineNode,
     DetectPeaksNode,
     ImageCalibNode,
+    InterpretNode,
     LoadNode,
     QCNode,
     QuantNode,
@@ -36,6 +37,7 @@ def build_flow() -> Flow:
     quant = QuantNode()
     qc = QCNode()
     render = RenderNode()
+    interpret = InterpretNode()
     report = ReportNode()
 
     # 主线 default
@@ -49,7 +51,9 @@ def build_flow() -> Flow:
     # Quant 返回 "tier_a"（一期固定）
     quant - "tier_a" >> qc
     qc >> render
-    render >> report
+    # LLM 数据解读（报告末尾段落）；无 key/超预算则降级省略，不阻塞 Report
+    render >> interpret
+    interpret >> report
 
     flow = Flow(start=load)
     return flow

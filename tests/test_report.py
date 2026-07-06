@@ -70,6 +70,27 @@ def test_context_plot_b64_is_data_uri(ctx):
     assert ctx["plot_b64"].startswith("data:image/png;base64,")
 
 
+def test_context_includes_interpretation_key(ctx):
+    """build() 暴露 interpretation 键（确定性路径无 key → None）。"""
+    assert "interpretation" in ctx
+    assert ctx["interpretation"] is None
+
+
+def test_render_html_interpretation_section(ctx):
+    """interpretation 存在时渲染「数据解读与发现」节（default+custom）；None 时省略。"""
+    from smartrum.report.render import render_html
+
+    interp = {"overview": "Fe 为主量元素。", "findings": ["Kβ/Kα 比例吻合"],
+              "anomalies": ["能量轴未标定"], "degraded": False, "note": ""}
+    for tpl in ("default", "custom"):
+        html = render_html({**ctx, "interpretation": interp}, tpl)
+        assert "数据解读与发现" in html, tpl
+        assert "Fe 为主量元素" in html, tpl
+        assert "Kβ/Kα 比例吻合" in html, tpl
+    # None 时不出现该节
+    assert "数据解读与发现" not in render_html({**ctx, "interpretation": None}, "default")
+
+
 # --------------------------------------------------------------------------- #
 # HTML
 # --------------------------------------------------------------------------- #

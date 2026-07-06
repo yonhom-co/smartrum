@@ -70,5 +70,17 @@
     </tbody>
   </table>
   {% endif %}
+
+  {% if interpretation %}
+  <h2>数据解读与发现</h2>
+  <p class="muted">大模型基于上方结果生成，仅供参考；定量/定性以各表为准。</p>
+  <p>{{ interpretation.overview }}</p>
+  {% if interpretation.findings %}
+  <p><strong>关键发现：</strong>{{ interpretation.findings | join('；') }}</p>
+  {% endif %}
+  {% if interpretation.anomalies %}
+  <p><strong>异常注意：</strong>{{ interpretation.anomalies | join('；') }}</p>
+  {% endif %}
+  {% endif %}
 </body>
 </html>

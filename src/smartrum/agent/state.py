@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from smartrum.models import (
     AnalysisReport,
     ElementAssignment,
+    Interpretation,
     Peak,
     QCInfo,
     QuantResult,
@@ -80,6 +81,7 @@ class SharedState(BaseModel):
     qc: Optional[QCInfo] = None
     plot_path: Optional[str] = None
     report: Optional[AnalysisReport] = None
+    interpretation: Optional[Interpretation] = None  # LLM 数据解读（InterpretNode 产出）
 
     # 元数据（U#8 半成功留痕 / 评测回放）
     meta: list[NodeMeta] = Field(default_factory=list)

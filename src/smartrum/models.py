@@ -203,6 +203,19 @@ class SampleInfo(BaseModel):
     notes: str = ""
 
 
+class Interpretation(BaseModel):
+    """LLM 对分析结果的数据解读与见解（报告末尾段落）。
+
+    由 InterpretNode 调 LLM 产出；无 API key / 预算超限 / 解析失败时为 None（节略去）。
+    """
+
+    overview: str = ""  # 总体解读（一段 prose）
+    findings: list[str] = Field(default_factory=list)  # 关键发现
+    anomalies: list[str] = Field(default_factory=list)  # 异常 / 注意事项
+    degraded: bool = False  # 降级标记
+    note: str = ""  # 降级原因等
+
+
 class AnalysisReport(BaseModel):
     """全流程产物，聚合下游报告所需全部信息。"""
 
@@ -215,6 +228,7 @@ class AnalysisReport(BaseModel):
     qc: Optional[QCInfo] = None
     artifact_peaks: list[Peak] = Field(default_factory=list)  # U#3：剔除的假峰
     plot_path: Optional[str] = None
+    interpretation: Optional[Interpretation] = None  # LLM 数据解读（报告末尾）
     created_at: str = ""  # 由调用方填（脚本内不依赖 now()）
 
 
@@ -225,6 +239,7 @@ __all__ = [
     "DataSource",
     "DetectorType",
     "ElementAssignment",
+    "Interpretation",
     "LodBasis",
     "Peak",
     "QCElement",

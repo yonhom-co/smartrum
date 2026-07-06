@@ -27,6 +27,28 @@ IMAGE_CALIB_PROMPT = """你是 XRF 光谱图像标定审核员。任务：判断
 - 一期不信任 OCR。禁止臆造刻度。
 """
 
+INTERPRET_PROMPT = """你是 XRF 光谱分析数据解读专家。基于以下已确定的分析结果，给出数据解读、关键发现与异常注意事项。
+
+【分析数据】
+__DATA__
+
+【产出要求】
+1. overview：一段（2-4 句）总体解读——主量/次量元素、整体成分特征、归属质量。
+2. findings：关键发现列表（每条一句，基于数据，如"Fe 为主量元素(~70%)"、"Kβ/Kα 比例 0.144 与理论 0.135 吻合，归属可信"、"Mn 含量异常偏高"）。
+3. anomalies：异常/注意事项列表（未归属峰、低置信度元素、能量轴未标定、<LOD 元素、partial 降级等）。
+
+约束：
+- 只基于上方数据，禁止臆造或引用数据中不存在的数值。
+- 中文输出。findings/anomalies 为字符串数组，可为空。
+- 立即调用 emit_result 提交结论，不要调其它工具。
+
+emit_result.result = {
+  "overview": "<str>",
+  "findings": ["<str>", ...],
+  "anomalies": ["<str>", ...]
+}
+"""
+
 GENERAL_STYLE = "先一句话说明计划，再调工具，观察结果，最后 emit_result 收口。只产出 schema 内字段，不编造数据。"
 
-__all__ = ["ASSIGN_PROMPT", "GENERAL_STYLE", "IMAGE_CALIB_PROMPT"]
+__all__ = ["ASSIGN_PROMPT", "GENERAL_STYLE", "IMAGE_CALIB_PROMPT", "INTERPRET_PROMPT"]

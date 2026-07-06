@@ -133,6 +133,7 @@ def run_react(
     max_turns: int = 8,
     max_retries: int = 2,
     on_event: Optional[Callable[[str, dict], None]] = None,
+    budget_exempt: bool = False,
 ) -> ReactOutcome:
     """跑一次 ReAct function-calling 循环。
 
@@ -143,6 +144,8 @@ def run_react(
         max_turns: 最多多少轮工具调用。
         max_retries: emit 失败/未收口的重试次数。
         on_event: 可选回调，回传每步事件（text/tool_use/tool_result）。
+        budget_exempt: 免会话预算约束（InterpretNode 用：轻量综合步骤，不被决策节点
+            烧掉的预算挤掉；token 仍计入 ctx.spent 供展示，但不触发降级）。
 
     Returns:
         ReactOutcome。失败到重试耗尽则 degraded=True。
@@ -168,7 +171,7 @@ def run_react(
         degraded = False
         for _ in range(max_turns):
             # 预算预检：前序节点（或本轮已花）超限 → 不再调 LLM，降级收口（U#12）
-            if ctx and ctx.budget_tokens and (prior_spent + tokens_in + tokens_out) > ctx.budget_tokens:
+            if not budget_exempt and ctx and ctx.budget_tokens and (prior_spent + tokens_in + tokens_out) > ctx.budget_tokens:
                 out = _budget_outcome(ctx, tokens_in, tokens_out, n_turns)
                 ctx.budget_exceeded = True
                 ctx.warnings.extend(out.warnings)
@@ -183,7 +186,7 @@ def run_react(
             if ctx is not None:
                 ctx.spent = prior_spent + tokens_in + tokens_out
             # 预算后检：本次调用越线 → 立即收口降级（最多多花一次调用）
-            if ctx and ctx.budget_tokens and ctx.spent > ctx.budget_tokens:
+            if not budget_exempt and ctx and ctx.budget_tokens and ctx.spent > ctx.budget_tokens:
                 out = _budget_outcome(ctx, tokens_in, tokens_out, n_turns)
                 ctx.budget_exceeded = True
                 ctx.warnings.extend(out.warnings)

@@ -215,6 +215,8 @@ def build(report: AnalysisReport, *, created_at: str = "") -> dict[str, Any]:
         "qc": qc,
         "artifact_peaks": artifact_peaks,
         "summary": summary,
+        "interpretation": (report.interpretation.model_dump()
+                           if report.interpretation else None),
     }
 
 
