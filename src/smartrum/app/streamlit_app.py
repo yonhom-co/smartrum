@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import html
 import math
 import queue
 import tempfile
@@ -19,7 +20,7 @@ import threading
 import traceback
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 import streamlit as st
 
@@ -383,16 +384,20 @@ def _start_analysis(*, input_paths, sample_id, detector, quant_form, lod_basis,
     with st.sidebar:
         st.divider()
         st.subheader("🧠 思考轨迹")
-        st.write_stream(_analysis_stream(
+        _render_analysis_stream(
             input_paths=input_paths, sample_id=sample_id, detector=detector,
             quant_form=quant_form, lod_basis=lod_basis, preloaded=preloaded,
             budget=budget,
-        ))
+        )
 
 
-def _analysis_stream(*, input_paths, sample_id, detector, quant_form, lod_basis,
-                     preloaded, budget) -> Any:
-    """生成器：worker 线程跑 run_one，主线程流式渲染 LLM 事件。"""
+def _render_analysis_stream(*, input_paths, sample_id, detector, quant_form,
+                            lod_basis, preloaded, budget) -> None:
+    """worker 线程跑 run_one，主线程按事件渲染思考轨迹。
+
+    每次工具调用（调用+结果）用一个浅色背景框包裹，便于区分；emit_result 无
+    结果事件，单独一框；text（思考）走 blockquote。
+    """
     q: queue.Queue = queue.Queue()
 
     def worker() -> None:
@@ -408,8 +413,9 @@ def _analysis_stream(*, input_paths, sample_id, detector, quant_form, lod_basis,
             q.put(("error", str(e), traceback.format_exc()))
 
     threading.Thread(target=worker, daemon=True).start()
-    yield "⏳ 启动 Agent DAG（Load→Calib→Baseline→Detect→Assign→Quant→QC→Render→Report）…\n\n"
+    st.markdown("⏳ 启动 Agent DAG（Load→Calib→Baseline→Detect→Assign→Quant→QC→Render→Report）…")
 
+    pending: dict | None = None  # 缓冲 tool_use，等配对 tool_result 一起入框
     while True:
         try:
             item = q.get(timeout=0.5)
@@ -417,34 +423,58 @@ def _analysis_stream(*, input_paths, sample_id, detector, quant_form, lod_basis,
             continue
         tag = item[0]
         if tag == "event":
-            yield _fmt_event(item[1], item[2])
+            kind, data = item[1], item[2]
+            if kind == "text":
+                st.markdown(f"> 💭 {data.get('text', '')}")
+            elif kind == "tool_use":
+                if data.get("name") == "emit_result":
+                    _tool_box(data.get("name", "?"), data.get("input", {}))
+                    pending = None
+                else:
+                    pending = data  # 等结果一起入框
+            elif kind == "tool_result":
+                if pending is not None:
+                    _tool_box(pending.get("name", "?"), pending.get("input", {}),
+                              result=data.get("out", {}))
+                    pending = None
+                else:  # 兜底：无配对调用
+                    _tool_box(data.get("name", "?"), {}, result=data.get("out", {}))
         elif tag == "done":
             st.session_state["analysis_state"] = item[1]
             st.session_state["analysis_error"] = None
-            yield "\n✅ **分析完成**\n"
+            st.markdown("✅ **分析完成**")
             return
         elif tag == "error":
             st.session_state["analysis_state"] = None
             st.session_state["analysis_error"] = (item[1], item[2])
-            yield f"\n❌ **分析失败**：{item[1]}\n"
+            st.error(f"分析失败：{item[1]}")
+            with st.expander("traceback"):
+                st.code(item[2], language="python")
             return
 
 
-def _fmt_event(kind: str, data: dict) -> str:
-    if kind == "text":
-        return f"> 💭 {data.get('text', '')}\n"
-    if kind == "tool_use":
-        name = data.get("name", "?")
-        args = data.get("input", {})
-        return f"🔧 **调用** `{name}`({args})\n"
-    if kind == "tool_result":
-        name = data.get("name", "?")
-        out = data.get("out", {})
-        out_s = str(out)
+def _tool_box(name: str, args: dict, *, result: dict | None = None) -> None:
+    """一次工具调用 → 浅色背景框（调用名+入参，可选结果）。内容 HTML 转义防注入。"""
+
+    def esc(s) -> str:
+        return html.escape(str(s), quote=False)
+
+    parts = [f"<b>🔧 调用</b> <code>{esc(name)}</code>"]
+    if args:
+        parts.append(f"<code>{esc(args)}</code>")
+    if result is not None:
+        out_s = str(result)
         if len(out_s) > 300:
             out_s = out_s[:300] + "…"
-        return f"← `{name}` → {out_s}\n"
-    return ""
+        parts.append(
+            f'<div style="margin-top:4px;color:#4a5260">← <code>{esc(name)}</code> '
+            f'→ {esc(out_s)}</div>')
+    st.markdown(
+        '<div style="background:#f5f7fa; border-left:3px solid #4c72b0; '
+        'border-radius:4px; padding:6px 10px; margin:6px 0">'
+        + "".join(parts) + "</div>",
+        unsafe_allow_html=True,
+    )
 
 
 # --------------------------------------------------------------------------- #
