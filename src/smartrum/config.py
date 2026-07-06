@@ -33,7 +33,8 @@ class Settings(BaseSettings):
 
     # U#12 用量与成本治理（阶段 5）
     # 会话级 token 预算上限（每「次分析」）；超限则决策节点中止 LLM 调用并降级。
-    session_budget_tokens: int = Field(default=50000, alias="SMARTRUM_SESSION_BUDGET_TOKENS")
+    # 调至 100k：复杂样品（20+ 元素）Assign 的 ReAct 需 >50k，50k 会降级成确定性归属。
+    session_budget_tokens: int = Field(default=100000, alias="SMARTRUM_SESSION_BUDGET_TOKENS")
     # token 价格估算（¥/百万 token，DeepSeek-chat 量级；env 可覆盖）。仅用于成本透明展示。
     token_price_in_per_mtok: float = Field(default=0.5, alias="SMARTRUM_TOKEN_PRICE_IN")
     token_price_out_per_mtok: float = Field(default=2.0, alias="SMARTRUM_TOKEN_PRICE_OUT")

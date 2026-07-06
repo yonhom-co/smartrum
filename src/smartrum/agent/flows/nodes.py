@@ -524,13 +524,16 @@ class InterpretNode(Node):
             return {"ok": True, "degraded": True, "reason": reason, "tokens": tk}
         try:
             r = outcome.result or {}
+            if not isinstance(r, dict):
+                r = {"overview": str(r)}
             interp = Interpretation(
-                overview=str(r.get("overview", "")).strip(),
-                findings=[str(x) for x in (r.get("findings") or [])],
-                anomalies=[str(x) for x in (r.get("anomalies") or [])],
+                overview=str(r.get("overview") or r.get("summary") or "").strip(),
+                findings=[str(x) for x in (r.get("findings") or r.get("key_findings") or [])],
+                anomalies=[str(x) for x in (r.get("anomalies") or r.get("caveats") or [])],
             )
             if not interp.overview and not interp.findings:
-                raise ValueError("LLM 未产出 overview/findings")
+                raw = json.dumps(r, ensure_ascii=False)[:200]
+                raise ValueError(f"LLM 未产出 overview/findings（原始: {raw}）")
             state.interpretation = interp
             return {"ok": True, "degraded": False, "tokens": tk, "n_turns": outcome.n_turns}
         except Exception as e:

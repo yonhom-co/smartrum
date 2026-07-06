@@ -225,6 +225,11 @@ def run_react(
 
                 if name == "emit_result":
                     result = args.get("result", {})
+                    # 容错：LLM 偶尔把结论字段直接放 args 顶层而非嵌在 result 下
+                    if not (isinstance(result, dict) and result):
+                        top = {k: v for k, v in args.items() if k != "warnings"}
+                        if top:
+                            result = top
                     warnings = args.get("warnings", []) or []
                     return ReactOutcome(result, warnings, n_turns, tokens_in, tokens_out, False)
 
