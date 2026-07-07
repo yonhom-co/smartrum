@@ -142,7 +142,8 @@ __all__ = [
 
 
 def invert(measured: dict[tuple[int, int], float], z_list: Iterable[int],
-           instrument, *, max_nfev: int | None = None) -> Structure:
+           instrument, *, initial_guess: dict[str, float] | None = None,
+           max_nfev: int | None = None, return_nfev: bool = False):
     """反演：测得谱线相对强度 + 元素集 + 仪器 → 结构（元素质量分数）。
 
     用 least_squares（Levenberg-Marquardt, TRF 有界）拟合：
@@ -154,7 +155,10 @@ def invert(measured: dict[tuple[int, int], float], z_list: Iterable[int],
         measured: {(Z, line): 相对强度}（须与 instrument 同源，如来自 forward_model）。
         z_list: 元素 Z 列表（待反演元素集）。
         instrument: InstrumentParams（须与 measured 同仪器）。
+        initial_guess: LLM 给的初值 {元素符号: 粗质量分数}（阶段 8：AI 加速 FP）；
+            缺失元素用等量，整体归一。None → 等量起点。
         max_nfev: 最大函数求值数；None=200·(n+1)。
+        return_nfev: True 时返回 (Structure, nfev)，便于比较收敛代价。
 
     Returns:
         Structure（单层 bulk，composition 为质量分数，归一到 1）。
@@ -163,7 +167,8 @@ def invert(measured: dict[tuple[int, int], float], z_list: Iterable[int],
     zs = list(dict.fromkeys(z_list))
     n = len(zs)
     if n == 0 or not lines:
-        return Structure(layers=[Layer(composition={})])
+        struct = Structure(layers=[Layer(composition={})])
+        return (struct, 0) if return_nfev else struct
     sym = {z: xraylib.AtomicNumberToSymbol(z) for z in zs}
     meas = np.array([max(float(measured[k]), 1e-15) for k in lines], float)
 
@@ -178,9 +183,16 @@ def invert(measured: dict[tuple[int, int], float], z_list: Iterable[int],
         scale = p[n]
         return (scale * np.array([fwd[k] for k in lines], float) - meas) / meas
 
-    p0 = np.concatenate([np.ones(n), [meas.max() if meas.max() > 0 else 1.0]])
+    # 初值：LLM initial_guess 优先（缺失元素等量），否则等量
+    if initial_guess:
+        x0 = np.array([max(float(initial_guess.get(sym[z], 1.0 / n)), 1e-9)
+                       for z in zs], float)
+    else:
+        x0 = np.ones(n)
+    p0 = np.concatenate([x0, [meas.max() if meas.max() > 0 else 1.0]])
     lo = np.concatenate([np.zeros(n), [1e-12]])
     hi = np.full(n + 1, np.inf)
     res = least_squares(residuals, p0, bounds=(lo, hi),
                         max_nfev=max_nfev or 200 * (n + 1))
-    return Structure(layers=[Layer(composition=comp_of(res.x[:n]))])
+    struct = Structure(layers=[Layer(composition=comp_of(res.x[:n]))])
+    return (struct, res.nfev) if return_nfev else struct

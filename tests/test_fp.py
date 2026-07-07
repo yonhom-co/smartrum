@@ -108,3 +108,22 @@ def test_invert_robust_to_noise():
     assert abs(comp["Fe"] - 0.6) < 0.05, comp
     assert abs(comp["Cr"] - 0.25) < 0.05, comp
     assert abs(comp["Ni"] - 0.15) < 0.05, comp
+
+
+def test_invert_initial_guess_accelerates():
+    """LLM 给的近真值初值 → FP 收敛 nfev 不高于等量起点（AI 加速 FP）。"""
+    from smartrum.core.fp import invert
+
+    known = {"Fe": 0.7, "Cr": 0.2, "Ni": 0.1}
+    inst = InstrumentParams(tube_kv=30.0)
+    lines = [(26, xraylib.KA1_LINE), (24, xraylib.KA1_LINE), (28, xraylib.KA1_LINE)]
+    measured = forward_model(Structure(layers=[Layer(composition=known)]), inst, lines)
+    _, n_equal = invert(measured, [26, 24, 28], inst, return_nfev=True)
+    # 近真值初值（LLM 粗估，略偏）
+    guess = {"Fe": 0.6, "Cr": 0.25, "Ni": 0.15}
+    rec, n_guess = invert(measured, [26, 24, 28], inst,
+                          initial_guess=guess, return_nfev=True)
+    assert n_guess <= n_equal, f"初值应加速收敛：n_guess={n_guess} > n_equal={n_equal}"
+    # 初值不影响最终回收精度
+    comp = rec.layers[0].composition
+    assert abs(comp["Fe"] - 0.7) < 0.02, comp

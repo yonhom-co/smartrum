@@ -242,6 +242,11 @@ class AssignNode(Node):
                 if not asgn:
                     raise ValueError("LLM 未产出任何归属")
                 state.assignments = asgn
+                # 阶段 8：LLM 给 FP 的初值（据峰高估的粗质量分数）
+                ig = result.get("initial_guess")
+                if isinstance(ig, dict):
+                    state.initial_guess = {str(k): float(v)
+                                           for k, v in ig.items() if v}
                 # 剔除未归属峰无 artifact（保留所有峰占位）
                 state.artifact_peaks = []  # LLM 路径暂不区分 artifact
                 return {"ok": True, "n_assigned": sum(1 for a in asgn if a.element),
@@ -359,7 +364,7 @@ class FPInvertNode(Node):
         inst = InstrumentParams(tube_kv=s.fp_tube_kv, anode=s.fp_anode,
                                 incidence_deg=s.fp_incidence_deg, takeoff_deg=s.fp_takeoff_deg)
         try:
-            struct = invert(measured, z_list, inst)
+            struct = invert(measured, z_list, inst, initial_guess=state.initial_guess)
             comp = struct.layers[0].composition if struct.layers else {}
             if not comp:
                 raise ValueError("invert 返回空成分")

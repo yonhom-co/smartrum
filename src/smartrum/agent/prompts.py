@@ -11,13 +11,16 @@ ASSIGN_PROMPT = """你是 XRF 光谱元素归属专家。任务：为已识别�
 工作流：
 - inspect_spectrum 看主峰能量与 offset。
 - 对每个主峰，query_lines 找候选，check_consistency 验证。
+- 据各元素主峰净高（top_peaks.net）粗估相对含量，给出 initial_guess（各元素质量分数，归一到 1）。
 - 最后调用 emit_result 一次性提交全部归属结论。
 
 emit_result.result = {
   "assignments": [ {peak_kev, element, line, theoretical_kev, confidence, consistency_ok, note} ],
-  "energy_offset": <float>
+  "energy_offset": <float>,
+  "initial_guess": {"<元素>": <质量分数 0-1>, ...}
 }
 confidence 取值：confirmed / tentative / unassigned。禁造数据：无候选则标 unassigned 并在 note 写明。
+initial_guess 仅作 FP 物理反演初值加速收敛，无需精确；据峰净高粗估即可，和≈1。
 """
 
 IMAGE_CALIB_PROMPT = """你是 XRF 光谱图像标定审核员。任务：判断图像来源光谱的标定是否可信。

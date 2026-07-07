@@ -777,3 +777,18 @@ def test_fpinvert_tier_c_no_peaks_falls_back(fp_env):
     assert exec_res["degraded"] is True
     m = state.meta[-1]
     assert m.name == "FPInvert" and any("降级" in w for w in m.warnings)
+
+
+def test_assign_node_emits_initial_guess(llm_env, synth_state, monkeypatch):
+    """LLM emit 含 initial_guess → 写回 state.initial_guess（供 FP 初值，阶段 8）。"""
+    from smartrum.agent.flows import nodes
+    from smartrum.agent.flows.nodes import AssignNode
+    from smartrum.agent.react import ReactOutcome
+
+    monkeypatch.setattr(nodes, "run_react", lambda p, t, **k: ReactOutcome(
+        result={"energy_offset": 0.0, "assignments": _LLM_EMIT,
+                "initial_guess": {"Ca": 0.3, "Fe": 0.5, "Zn": 0.2}},
+        warnings=[], n_turns=2, tokens_in=50, tokens_out=20, degraded=False))
+    an = AssignNode()
+    an.exec(synth_state)
+    assert synth_state.initial_guess == {"Ca": 0.3, "Fe": 0.5, "Zn": 0.2}
