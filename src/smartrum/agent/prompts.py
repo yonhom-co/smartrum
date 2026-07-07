@@ -31,7 +31,6 @@ IMAGE_CALIB_PROMPT = """你是 XRF 光谱图像标定审核员。任务：判断
 """
 
 INTERPRET_PROMPT = """你是 XRF 光谱分析数据解读专家。基于以下已确定的分析结果，给出数据解读、关键发现与异常注意事项。
-
 【分析数据】
 __DATA__
 
@@ -54,4 +53,23 @@ emit_result.result = {
 
 GENERAL_STYLE = "先一句话说明计划，再调工具，观察结果，最后 emit_result 收口。只产出 schema 内字段，不编造数据。"
 
-__all__ = ["ASSIGN_PROMPT", "GENERAL_STYLE", "IMAGE_CALIB_PROMPT", "INTERPRET_PROMPT"]
+ANOMALY_PROMPT = """你是 XRF 光谱异常检测专家。基于以下分析数据，判断是否存在异常：样品摆放不良、探测器噪声过高、光源衰减、可疑谱形（假金 Re/W/Sb/Ge/Bi 等调重模式、不合常理的高浓度惰性气体/稀土等）。
+
+【分析数据】
+__DATA__
+
+【产出要求】
+1. anomalies：异常列表（每条一句，基于数据，如"主峰 SNR 偏低，疑似噪声或采集不足"、"检出 Re+W+Bi，疑似假金调重模式"、"Kr 浓度异常高，惰性气体不合常理"）。无异常为空。
+2. severity：low / medium / high（综合严重度）。
+3. recommendation：continue / caution / abort（建议：继续/谨慎/中止）。
+
+约束：只基于上方数据，禁止臆造。中文。立即调用 emit_result 提交，不要调其它工具。
+
+emit_result.result = {
+  "anomalies": ["<str>", ...],
+  "severity": "low|medium|high",
+  "recommendation": "continue|caution|abort"
+}
+"""
+
+__all__ = ["ANOMALY_PROMPT", "ASSIGN_PROMPT", "GENERAL_STYLE", "IMAGE_CALIB_PROMPT", "INTERPRET_PROMPT"]

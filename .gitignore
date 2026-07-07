@@ -24,3 +24,8 @@ outputs/
 
 # macOS Finder
 .DS_Store
+
+# Claude 会话/计划产物
+.claude/
+# 外部参考文章
+fp+ai.md

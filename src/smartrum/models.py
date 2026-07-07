@@ -243,6 +243,20 @@ class Interpretation(BaseModel):
     note: str = ""  # 降级原因等
 
 
+class AnomalyReport(BaseModel):
+    """LLM 异常检测结果（AnomalyDetectorNode 产出，阶段 9）。
+
+    检测摆放不良/探测器噪声/光源衰减/可疑谱形（假金 Re/W/Sb/Ge/Bi 等）。
+    无 API key → None（跳过）；high severity → meta 警告（默认不阻塞下游）。
+    """
+
+    anomalies: list[str] = Field(default_factory=list)
+    severity: str = "low"  # low / medium / high
+    recommendation: str = "continue"  # continue / caution / abort
+    degraded: bool = False
+    note: str = ""
+
+
 class AnalysisReport(BaseModel):
     """全流程产物，聚合下游报告所需全部信息。"""
 
@@ -261,6 +275,7 @@ class AnalysisReport(BaseModel):
 
 __all__ = [
     "AnalysisReport",
+    "AnomalyReport",
     "ConcentrationForm",
     "Confidence",
     "DataSource",

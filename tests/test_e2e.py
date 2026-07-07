@@ -31,6 +31,7 @@ def det(monkeypatch, tmp_path):
 
     s = get_settings()
     monkeypatch.setattr(s, "llm_api_key", "")
+    monkeypatch.setattr(s, "quant_tier", "tier_a")  # 防御：强制 Tier A，免疫前序 tier_c 泄漏
     monkeypatch.setattr(s, "output_dir", tmp_path)
     monkeypatch.setattr(cfg, "get_settings", lambda: s)
     monkeypatch.setattr(st, "get_settings", lambda: s)
@@ -88,7 +89,7 @@ def test_e2e_xlsx_full_pipeline(det):
     names = [m.name for m in state.meta]
     assert names == [
         "Load", "ImageCalib", "Baseline", "DetectPeaks",
-        "Assign", "FPInvert", "Quant", "QC", "Render", "Interpret", "Report",
+        "Assign", "Anomaly", "FPInvert", "Quant", "QC", "Render", "Interpret", "Report",
     ]
     assert all(m.ok for m in state.meta)
     _assert_main_elements(state)
@@ -113,7 +114,7 @@ def test_e2e_image_full_pipeline(det):
     names = [m.name for m in state.meta]
     assert names == [
         "Load", "ImageCalib", "Baseline", "DetectPeaks",
-        "Assign", "FPInvert", "Quant", "QC", "Render", "Interpret", "Report",
+        "Assign", "Anomaly", "FPInvert", "Quant", "QC", "Render", "Interpret", "Report",
     ]
     assert all(m.ok for m in state.meta)
     # 图像来源标记保留（U#6）

@@ -19,7 +19,7 @@ from smartrum.agent.flows.pipeline import run_one
 from smartrum.agent.state import get_settings
 from smartrum.config import estimate_cost_yuan
 
-_SOP = ["Load", "ImageCalib", "Baseline", "DetectPeaks", "Assign", "FPInvert", "Quant", "QC", "Render", "Interpret", "Report"]
+_SOP = ["Load", "ImageCalib", "Baseline", "DetectPeaks", "Assign", "Anomaly", "FPInvert", "Quant", "QC", "Render", "Interpret", "Report"]
 
 
 def _report_complete(report) -> bool:

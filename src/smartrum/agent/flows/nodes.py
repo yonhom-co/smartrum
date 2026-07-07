@@ -15,7 +15,7 @@ from typing import Any, Optional
 
 from pocketflow import Node
 
-from smartrum.agent.prompts import ASSIGN_PROMPT, IMAGE_CALIB_PROMPT, INTERPRET_PROMPT
+from smartrum.agent.prompts import ANOMALY_PROMPT, ASSIGN_PROMPT, IMAGE_CALIB_PROMPT, INTERPRET_PROMPT
 from smartrum.agent.react import run_react
 from smartrum.agent.state import NodeMeta, SharedState
 from smartrum.agent.tools import make_tool_map
@@ -29,6 +29,7 @@ from smartrum.core.quant import quantify
 from smartrum.io.tabular import load_tabular
 from smartrum.models import (
     AnalysisReport,
+    AnomalyReport,
     ConcentrationForm,
     Confidence,
     DetectorType,
@@ -315,7 +316,106 @@ def _parse_assignments(items: list[dict], peaks: list[Peak]) -> list[ElementAssi
 
 
 # --------------------------------------------------------------------------- #
-# 5.5 FPInvertNode（决策路由：tier_c FP 物理反演 / tier_a 经验）
+# 5.5 AnomalyDetectorNode（LLM 异常检测，阶段 9；FP 模式才跑）
+# --------------------------------------------------------------------------- #
+_SUSPICIOUS_ELEMENTS = {"Re", "W", "Sb", "Ge", "Bi", "Os", "Ir"}
+
+
+def _anomaly_data(state: SharedState) -> dict:
+    """异常检测用数据摘要：来源/SNR/基线比/元素/可疑元素/未归属。"""
+    import numpy as _np
+    sp = state.spectrum
+    snrs = [p.snr for p in state.peaks] if state.peaks else []
+    bl_ratio = None
+    if state.baseline is not None and sp is not None:
+        b = _np.asarray(state.baseline, float)
+        c = _np.asarray(sp.counts, float)
+        bl_ratio = round(float(_np.median(b) / max(_np.median(c), 1e-9)), 3)
+    elements = sorted({a.element for a in state.assignments if a.element})
+    return {
+        "sample_id": state.sample_id,
+        "source": sp.source.value if sp else None,
+        "energy_uncalibrated": sp.energy_uncalibrated if sp else None,
+        "intensity_unreliable": sp.intensity_unreliable if sp else None,
+        "n_channels": sp.n_channels if sp else 0,
+        "e_range": ([round(float(sp.energy_np[0]), 2), round(float(sp.energy_np[-1]), 2)]
+                    if sp and len(sp.energy_kev) else None),
+        "baseline_median_ratio": bl_ratio,
+        "n_peaks": len(state.peaks),
+        "max_snr": round(max(snrs), 1) if snrs else 0.0,
+        "low_snr_peaks": sum(1 for s in snrs if s < 10),
+        "elements": elements,
+        "suspicious_elements": [e for e in elements if e in _SUSPICIOUS_ELEMENTS],
+        "n_artifact_peaks": len(state.artifact_peaks),
+        "n_unassigned": sum(1 for a in state.assignments
+                            if a.confidence == Confidence.UNASSIGNED),
+    }
+
+
+class AnomalyDetectorNode(Node):
+    """LLM 异常检测：摆放/噪声/衰减/可疑谱形（假金 Re/W/Sb/Ge/Bi 等）。
+
+    仅 FP 模式（quant_tier∈{tier_c,auto}）+ 有 key 时跑；tier_a 默认跳过（不加 LLM 调用）。
+    复用 run_react（空 tool_map + emit_result，数据内嵌 prompt，budget_exempt）。
+    high/medium severity → meta 警告（默认不阻塞下游）。
+    """
+
+    def prep(self, shared: dict) -> SharedState:
+        return shared["state"]
+
+    def exec(self, state: SharedState) -> dict:
+        from smartrum.agent.state import get_settings as _gs
+        s = _gs()
+        if s.quant_tier not in ("tier_c", "auto"):
+            return {"ok": True, "degraded": False, "reason": "FP 模式未启用，跳过"}
+        if not s.llm_api_key:
+            return {"ok": True, "degraded": True, "reason": "无 API key，跳过异常检测"}
+        data = json.dumps(_anomaly_data(state), ensure_ascii=False)
+        prompt = ANOMALY_PROMPT.replace("__DATA__", data)
+        outcome = run_react(prompt, {}, model=s.lite_model, max_turns=3, budget_exempt=True)
+        tk = (outcome.tokens_in, outcome.tokens_out)
+        if outcome.degraded:
+            return {"ok": True, "degraded": True,
+                    "reason": "LLM 降级：" + "; ".join(outcome.warnings), "tokens": tk}
+        try:
+            r = outcome.result or {}
+            severity = str(r.get("severity", "low")).strip().lower() or "low"
+            recommendation = str(r.get("recommendation", "continue")).strip().lower() or "continue"
+            if severity not in ("low", "medium", "high"):
+                severity = "low"
+            if recommendation not in ("continue", "caution", "abort"):
+                recommendation = "continue"
+            rep = AnomalyReport(
+                anomalies=[str(x) for x in (r.get("anomalies") or [])],
+                severity=severity, recommendation=recommendation,
+            )
+            state.anomaly = rep
+            return {"ok": True, "degraded": False, "severity": rep.severity,
+                    "recommendation": rep.recommendation, "n_anomalies": len(rep.anomalies),
+                    "tokens": tk, "n_turns": outcome.n_turns}
+        except Exception as e:
+            return {"ok": True, "degraded": True, "reason": f"解析失败: {e}", "tokens": tk}
+
+    def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
+        state: SharedState = prep_res
+        warnings: list[str] = []
+        if exec_res.get("degraded"):
+            if exec_res.get("reason") and "跳过" not in exec_res["reason"]:
+                warnings.append(exec_res["reason"])
+        elif exec_res.get("severity") in ("medium", "high"):
+            warnings.append(f"异常检测 {exec_res['severity']}（{exec_res.get('recommendation','continue')}）："
+                            f"{exec_res.get('n_anomalies', 0)} 条")
+        tk = exec_res.get("tokens", (0, 0))
+        state.add_meta(NodeMeta(
+            name="Anomaly", ok=True, action="default",
+            tokens_in=int(tk[0]), tokens_out=int(tk[1]),
+            n_turns=int(exec_res.get("n_turns", 0)), warnings=warnings,
+        ))
+        return "default"
+
+
+# --------------------------------------------------------------------------- #
+# 5.6 FPInvertNode（决策路由：tier_c FP 物理反演 / tier_a 经验）
 # --------------------------------------------------------------------------- #
 def _measured_from_state(state: SharedState) -> tuple[dict, list[int]]:
     """从 state.peaks + state.assignments 构造 FP 反演输入。
@@ -640,6 +740,7 @@ class InterpretNode(Node):
 
 
 __all__ = [
+    "AnomalyDetectorNode",
     "AssignNode",
     "BaselineNode",
     "DetectPeaksNode",

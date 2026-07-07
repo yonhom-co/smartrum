@@ -22,6 +22,7 @@ def det(monkeypatch, tmp_path):
 
     s = get_settings()
     monkeypatch.setattr(s, "llm_api_key", "")
+    monkeypatch.setattr(s, "quant_tier", "tier_a")  # 防御：强制 Tier A，免疫前序 tier_c 泄漏
     monkeypatch.setattr(s, "output_dir", tmp_path)
     monkeypatch.setattr(cfg, "get_settings", lambda: s)
     monkeypatch.setattr(st, "get_settings", lambda: s)

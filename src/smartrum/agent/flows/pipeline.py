@@ -1,4 +1,4 @@
-"""流组装：Load>>ImageCalib>>Baseline>>Detect>>Assign>>FPInvert>>Quant>>QC>>Render>>Interpret>>Report。
+"""流组装：Load>>ImageCalib>>Baseline>>Detect>>Assign>>Anomaly>>FPInvert>>Quant>>QC>>Render>>Interpret>>Report。
 
 DAG 顺序即 SOP，LLM 无权改。条件路由：Load/ImageCalib 对图像来源跳 needs_calib。
 BatchFlow 隔离（U#9）：每样品独立 SharedState 实例。
@@ -11,6 +11,7 @@ from typing import Callable, Optional
 from pocketflow import Flow
 
 from smartrum.agent.flows.nodes import (
+    AnomalyDetectorNode,
     AssignNode,
     BaselineNode,
     DetectPeaksNode,
@@ -35,6 +36,7 @@ def build_flow() -> Flow:
     base = BaselineNode()
     detect = DetectPeaksNode()
     assign = AssignNode()
+    anomaly = AnomalyDetectorNode()
     fpinvert = FPInvertNode()
     quant = QuantNode()
     qc = QCNode()
@@ -49,8 +51,10 @@ def build_flow() -> Flow:
     calib >> base
     base >> detect
     detect >> assign
+    # LLM 异常检测（FP 模式才跑，阶段 9）→ FP 物理反演
+    assign >> anomaly
+    anomaly >> fpinvert
     # FP 物理反演（Tier C）路由：tier_c 成功直跳 QC；tier_a/失败/跳过 → 经验 Quant
-    assign >> fpinvert
     fpinvert - "tier_c" >> qc
     fpinvert - "tier_a" >> quant
     # Quant 返回 "tier_a"（一期固定）

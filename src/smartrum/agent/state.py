@@ -17,6 +17,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from smartrum.models import (
+    AnomalyReport,
     AnalysisReport,
     ElementAssignment,
     Interpretation,
@@ -84,6 +85,7 @@ class SharedState(BaseModel):
     report: Optional[AnalysisReport] = None
     interpretation: Optional[Interpretation] = None  # LLM 数据解读（InterpretNode 产出）
     structure: Optional[Structure] = None  # FP 物理反演的结构（FPInvertNode 产出，Tier C）
+    anomaly: Optional[AnomalyReport] = None  # LLM 异常检测（AnomalyDetectorNode 产出，阶段 9）
     initial_guess: Optional[dict] = None  # LLM 给 FP 的初值 {元素符号: 粗质量分数}（阶段 8）
 
     # 元数据（U#8 半成功留痕 / 评测回放）

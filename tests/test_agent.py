@@ -29,6 +29,7 @@ def det(monkeypatch, tmp_path):
 
     s = get_settings()
     monkeypatch.setattr(s, "llm_api_key", "")
+    monkeypatch.setattr(s, "quant_tier", "tier_a")  # 防御：强制 Tier A，免疫前序测试的 tier_c 泄漏
     monkeypatch.setattr(s, "output_dir", tmp_path)
     monkeypatch.setattr(cfg, "get_settings", lambda: s)
     monkeypatch.setattr(st, "get_settings", lambda: s)
@@ -219,7 +220,7 @@ def test_pipeline_sop_order_tabular(det, xlsx_path):
     names = [m.name for m in r.meta]
     assert names == [
         "Load", "ImageCalib", "Baseline", "DetectPeaks",
-        "Assign", "FPInvert", "Quant", "QC", "Render", "Interpret", "Report",
+        "Assign", "Anomaly", "FPInvert", "Quant", "QC", "Render", "Interpret", "Report",
     ]
     assert all(m.ok for m in r.meta), [(m.name, m.ok, m.warnings) for m in r.meta if not m.ok]
 
@@ -792,3 +793,40 @@ def test_assign_node_emits_initial_guess(llm_env, synth_state, monkeypatch):
     an = AssignNode()
     an.exec(synth_state)
     assert synth_state.initial_guess == {"Ca": 0.3, "Fe": 0.5, "Zn": 0.2}
+
+
+# --------------------------------------------------------------------------- #
+# AnomalyDetectorNode（阶段 9 异常检测）
+# --------------------------------------------------------------------------- #
+def test_anomaly_tier_a_skips(det, synth_state):
+    """tier_a 默认：AnomalyDetector 跳过，不跑 LLM、不告警。"""
+    from smartrum.agent.flows.nodes import AnomalyDetectorNode
+    shared = synth_state.to_shared_dict()
+    nd = AnomalyDetectorNode()
+    exec_res = nd.exec(synth_state)
+    nd.post(shared, nd.prep(shared), exec_res)
+    assert exec_res["degraded"] is False
+    assert synth_state.anomaly is None
+    m = synth_state.meta[-1]
+    assert m.name == "Anomaly" and m.warnings == []
+
+
+def test_anomaly_tier_c_llm_warns(llm_env, synth_state, monkeypatch):
+    """tier_c + key（mock run_react 高 severity）→ state.anomaly 设置 + meta 告警。"""
+    from smartrum.agent.flows import nodes
+    from smartrum.agent.flows.nodes import AnomalyDetectorNode
+    from smartrum.agent.react import ReactOutcome
+    monkeypatch.setattr(llm_env, "quant_tier", "tier_c")  # 经 monkeypatch 恢复，避免泄漏到后续测试
+    monkeypatch.setattr(nodes, "run_react", lambda p, t, **k: ReactOutcome(
+        result={"anomalies": ["检出 Re+W+Bi，疑似假金调重"],
+                "severity": "high", "recommendation": "caution"},
+        warnings=[], n_turns=1, tokens_in=100, tokens_out=50, degraded=False))
+    shared = synth_state.to_shared_dict()
+    nd = AnomalyDetectorNode()
+    exec_res = nd.exec(synth_state)
+    nd.post(shared, nd.prep(shared), exec_res)
+    assert synth_state.anomaly is not None
+    assert synth_state.anomaly.severity == "high"
+    assert synth_state.anomaly.recommendation == "caution"
+    m = synth_state.meta[-1]
+    assert m.name == "Anomaly" and any("high" in w for w in m.warnings)
