@@ -72,3 +72,39 @@ def test_forward_model_intensity_scales_with_concentration():
     i2 = forward_model(Structure(layers=[Layer(composition={"Fe": 0.2, "Cu": 0.8})]),
                        inst, [line])[(26, xraylib.KA1_LINE)]
     assert i2 > i1  # Fe 翻倍，强度上升
+
+
+# --------------------------------------------------------------------------- #
+# 反演（invert）：合成已知结构 → forward → invert → 浓度回收
+# --------------------------------------------------------------------------- #
+def test_invert_recovers_composition():
+    """合成已知结构 → forward → invert → 浓度回收（主量 ±2%）。"""
+    from smartrum.core.fp import invert
+
+    known = {"Fe": 0.7, "Cr": 0.2, "Ni": 0.1}
+    inst = InstrumentParams(tube_kv=30.0)
+    lines = [(26, xraylib.KA1_LINE), (24, xraylib.KA1_LINE), (28, xraylib.KA1_LINE)]
+    measured = forward_model(Structure(layers=[Layer(composition=known)]), inst, lines)
+    rec = invert(measured, [26, 24, 28], inst)
+    comp = rec.layers[0].composition
+    assert abs(comp["Fe"] - 0.7) < 0.02, comp
+    assert abs(comp["Cr"] - 0.2) < 0.02, comp
+    assert abs(comp["Ni"] - 0.1) < 0.02, comp
+
+
+def test_invert_robust_to_noise():
+    """forward + 5% 噪声 → invert → 主量回收 ±5%。"""
+    import numpy as np
+    from smartrum.core.fp import invert
+
+    known = {"Fe": 0.6, "Cr": 0.25, "Ni": 0.15}
+    inst = InstrumentParams(tube_kv=30.0)
+    lines = [(26, xraylib.KA1_LINE), (24, xraylib.KA1_LINE), (28, xraylib.KA1_LINE)]
+    measured = forward_model(Structure(layers=[Layer(composition=known)]), inst, lines)
+    rng = np.random.default_rng(42)
+    noisy = {k: max(v * (1 + rng.normal(0, 0.05)), 1e-9) for k, v in measured.items()}
+    rec = invert(noisy, [26, 24, 28], inst)
+    comp = rec.layers[0].composition
+    assert abs(comp["Fe"] - 0.6) < 0.05, comp
+    assert abs(comp["Cr"] - 0.25) < 0.05, comp
+    assert abs(comp["Ni"] - 0.15) < 0.05, comp

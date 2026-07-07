@@ -19,10 +19,13 @@ import math
 import warnings
 from typing import Iterable
 
+import numpy as np
 import xraylib
 from scipy.integrate import IntegrationWarning, quad
+from scipy.optimize import least_squares
 
 from smartrum.core.elements import symbol_to_z
+from smartrum.models import Layer, Structure
 
 # 良性：Sherman 积分在吸收边处不连续，quad 偶发 roundoff/未达容差告警；
 # 物理正确性由 tests/test_fp.py 验证（线能/Kβ-Kα 比/吸收趋势/激发阈值），值可信。
@@ -130,7 +133,53 @@ def forward_model(structure, instrument, lines: Iterable[tuple[int, int]]) -> di
 
 __all__ = [
     "forward_model",
+    "invert",
     "mass_attenuation",
     "primary_flux",
     "production_crosssection",
 ]
+
+
+def invert(measured: dict[tuple[int, int], float], z_list: Iterable[int],
+           instrument, *, max_nfev: int | None = None) -> Structure:
+    """反演：测得谱线相对强度 + 元素集 + 仪器 → 结构（元素质量分数）。
+
+    用 least_squares（Levenberg-Marquardt, TRF 有界）拟合：
+      变量 = [x_1, …, x_n, scale]；Cᵢ = xᵢ/Σx（softmax，自动 C≥0、和=1）；
+      残差 = (scale·forward(C)[line] − measured[line]) / max(measured, ε)（相对残差，等权各线）。
+    scale 拟合 forward 的任意单位（Kramers 连续谱无绝对定标）。
+
+    Args:
+        measured: {(Z, line): 相对强度}（须与 instrument 同源，如来自 forward_model）。
+        z_list: 元素 Z 列表（待反演元素集）。
+        instrument: InstrumentParams（须与 measured 同仪器）。
+        max_nfev: 最大函数求值数；None=200·(n+1)。
+
+    Returns:
+        Structure（单层 bulk，composition 为质量分数，归一到 1）。
+    """
+    lines = list(measured.keys())
+    zs = list(dict.fromkeys(z_list))
+    n = len(zs)
+    if n == 0 or not lines:
+        return Structure(layers=[Layer(composition={})])
+    sym = {z: xraylib.AtomicNumberToSymbol(z) for z in zs}
+    meas = np.array([max(float(measured[k]), 1e-15) for k in lines], float)
+
+    def comp_of(x: np.ndarray) -> dict[str, float]:
+        x = np.maximum(x, 1e-12)
+        c = x / x.sum()
+        return {sym[z]: float(c[i]) for i, z in enumerate(zs)}
+
+    def residuals(p: np.ndarray) -> np.ndarray:
+        comp = comp_of(p[:n])
+        fwd = forward_model(Structure(layers=[Layer(composition=comp)]), instrument, lines)
+        scale = p[n]
+        return (scale * np.array([fwd[k] for k in lines], float) - meas) / meas
+
+    p0 = np.concatenate([np.ones(n), [meas.max() if meas.max() > 0 else 1.0]])
+    lo = np.concatenate([np.zeros(n), [1e-12]])
+    hi = np.full(n + 1, np.inf)
+    res = least_squares(residuals, p0, bounds=(lo, hi),
+                        max_nfev=max_nfev or 200 * (n + 1))
+    return Structure(layers=[Layer(composition=comp_of(res.x[:n]))])
