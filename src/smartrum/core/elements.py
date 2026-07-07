@@ -42,6 +42,16 @@ _LINES_L = [
     (xraylib.LG1_LINE, "Lg1"),
 ]
 
+# 反查：显示名 → xraylib 线宏（FP 反演用：归属的 line 字符串 → 宏）
+_LINE_NAME_TO_MACRO = {name: macro for macro, name in _LINES_K + _LINES_L}
+
+
+def line_name_to_macro(name: str) -> int | None:
+    """谱线显示名（Ka1/Kb1/La1…）→ xraylib 线宏；未知返回 None。"""
+    if not name:
+        return None
+    return _LINE_NAME_TO_MACRO.get(name.strip().capitalize())
+
 
 def symbol_to_z(symbol: str) -> int:
     s = symbol.strip().capitalize()

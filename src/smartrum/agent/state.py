@@ -24,6 +24,7 @@ from smartrum.models import (
     QCInfo,
     QuantResult,
     Spectrum,
+    Structure,
 )
 
 # U#8 半成功契约：partial 字段的下游行为约定
@@ -82,6 +83,7 @@ class SharedState(BaseModel):
     plot_path: Optional[str] = None
     report: Optional[AnalysisReport] = None
     interpretation: Optional[Interpretation] = None  # LLM 数据解读（InterpretNode 产出）
+    structure: Optional[Structure] = None  # FP 物理反演的结构（FPInvertNode 产出，Tier C）
 
     # 元数据（U#8 半成功留痕 / 评测回放）
     meta: list[NodeMeta] = Field(default_factory=list)

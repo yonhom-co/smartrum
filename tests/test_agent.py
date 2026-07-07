@@ -219,7 +219,7 @@ def test_pipeline_sop_order_tabular(det, xlsx_path):
     names = [m.name for m in r.meta]
     assert names == [
         "Load", "ImageCalib", "Baseline", "DetectPeaks",
-        "Assign", "Quant", "QC", "Render", "Interpret", "Report",
+        "Assign", "FPInvert", "Quant", "QC", "Render", "Interpret", "Report",
     ]
     assert all(m.ok for m in r.meta), [(m.name, m.ok, m.warnings) for m in r.meta if not m.ok]
 
@@ -688,3 +688,92 @@ def test_eval_writes_eval_json(det, xlsx_path, tmp_path):
         assert r["no_qc_skip"]
         assert r["qc_present"]
 
+
+
+# --------------------------------------------------------------------------- #
+# FPInvertNode（Tier C 物理反演路由）
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def fp_env(monkeypatch, tmp_path):
+    """开 FP Tier C（tube_kv=30）+ tmp 输出。"""
+    import smartrum.agent.state as st
+    import smartrum.config as cfg
+    s = get_settings()
+    monkeypatch.setattr(s, "quant_tier", "tier_c")
+    monkeypatch.setattr(s, "fp_tube_kv", 30.0)
+    monkeypatch.setattr(s, "llm_api_key", "")
+    monkeypatch.setattr(s, "output_dir", tmp_path)
+    monkeypatch.setattr(cfg, "get_settings", lambda: s)
+    monkeypatch.setattr(st, "get_settings", lambda: s)
+    return s
+
+
+def _state_with_fe_cr_ni_peaks():
+    """Fe/Cr/Ni Ka1 峰+归属；net_counts 来自 forward_model（物理一致，tube_kv=30）。"""
+    import xraylib
+    from smartrum.core.fp import forward_model
+    from smartrum.models import (Confidence, ElementAssignment, InstrumentParams,
+                                  Layer, Peak, Spectrum, Structure)
+
+    known = {"Fe": 0.7, "Cr": 0.2, "Ni": 0.1}
+    inst = InstrumentParams(tube_kv=30.0)
+    lines = [(26, xraylib.KA1_LINE), (24, xraylib.KA1_LINE), (28, xraylib.KA1_LINE)]
+    fwd = forward_model(Structure(layers=[Layer(composition=known)]), inst, lines)
+    zpk = [(24, 5.415), (26, 6.404), (28, 7.478)]
+    peaks, asgn = [], []
+    for i, (z, kev) in enumerate(zpk):
+        nc = fwd[(z, xraylib.KA1_LINE)]
+        peaks.append(Peak(index=i, center_kev=kev, height=nc, fwhm_kev=0.15,
+                          area=nc * 0.15, net_counts=nc, snr=100.0, local_noise_std=1.0))
+        asgn.append(ElementAssignment(peak_idx=i, element=xraylib.AtomicNumberToSymbol(z),
+                                       line="Ka1", theoretical_kev=kev, delta_kev=0.0,
+                                       confidence=Confidence.TENTATIVE, consistency_ok=True, note=""))
+    from smartrum.agent.state import SharedState
+    state = SharedState(sample_id="fp")
+    state.spectrum = Spectrum(sample_id="fp", energy_kev=[0.0, 1.0, 2.0], counts=[1.0, 1.0, 1.0])
+    state.peaks = peaks
+    state.assignments = asgn
+    return state
+
+
+def test_fpinvert_tier_c_recovers(fp_env):
+    """tier_c：FPInvert 跑 invert → quant(tier_c)+structure，主量回收。"""
+    from smartrum.agent.flows.nodes import FPInvertNode
+
+    state = _state_with_fe_cr_ni_peaks()
+    shared = state.to_shared_dict()
+    nd = FPInvertNode()
+    exec_res = nd.exec(state)
+    nd.post(shared, nd.prep(shared), exec_res)
+    assert exec_res["action"] == "tier_c"
+    assert state.quant and state.quant[0].tier.value == "tier_c"
+    assert state.structure is not None
+    comp = state.structure.layers[0].composition
+    assert abs(comp["Fe"] - 0.7) < 0.05, comp
+
+
+def test_fpinvert_tier_a_skips(det):
+    """quant_tier=tier_a（默认）：跳过 FP，不告警、不改 quant。"""
+    from smartrum.agent.flows.nodes import FPInvertNode
+
+    state = _state_with_fe_cr_ni_peaks()
+    exec_res = FPInvertNode().exec(state)
+    assert exec_res["action"] == "tier_a"
+    assert exec_res["degraded"] is False
+    assert state.quant == []  # 未跑 FP
+
+
+def test_fpinvert_tier_c_no_peaks_falls_back(fp_env):
+    """tier_c 但无峰/归属 → 降级 tier_a + 告警。"""
+    from smartrum.agent.flows.nodes import FPInvertNode
+    from smartrum.agent.state import SharedState
+
+    state = SharedState(sample_id="empty")  # 无 peaks/assignments
+    shared = state.to_shared_dict()
+    nd = FPInvertNode()
+    exec_res = nd.exec(state)
+    nd.post(shared, nd.prep(shared), exec_res)
+    assert exec_res["action"] == "tier_a"
+    assert exec_res["degraded"] is True
+    m = state.meta[-1]
+    assert m.name == "FPInvert" and any("降级" in w for w in m.warnings)

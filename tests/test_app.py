@@ -53,7 +53,7 @@ def test_preloaded_image_spectrum_completes(det, xlsx_path):
     names = [m.name for m in r.meta]
     assert names == [
         "Load", "ImageCalib", "Baseline", "DetectPeaks",
-        "Assign", "Quant", "QC", "Render", "Interpret", "Report",
+        "Assign", "FPInvert", "Quant", "QC", "Render", "Interpret", "Report",
     ]
     assert all(m.ok for m in r.meta), [(m.name, m.warnings) for m in r.meta if not m.ok]
     assert r.report is not None

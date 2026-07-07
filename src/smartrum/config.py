@@ -41,6 +41,14 @@ class Settings(BaseSettings):
     # UI 鉴权（U#12）：非空时 Streamlit 入口要求密码；空=开发开放模式。
     ui_password: str = Field(default="", alias="SMARTRUM_UI_PASSWORD")
 
+    # FP 物理反演（阶段 7）：定量 tier 选择 + 仪器参数。
+    # quant_tier: tier_a（经验半定量，默认）/ tier_c（FP 物理反演，实验性，失败回退 tier_a）。
+    quant_tier: str = Field(default="tier_a", alias="SMARTRUM_QUANT_TIER")
+    fp_tube_kv: float = Field(default=50.0, alias="SMARTRUM_FP_TUBE_KV")
+    fp_anode: str = Field(default="Rh", alias="SMARTRUM_FP_ANODE")
+    fp_incidence_deg: float = Field(default=45.0, alias="SMARTRUM_FP_INCIDENCE_DEG")
+    fp_takeoff_deg: float = Field(default=45.0, alias="SMARTRUM_FP_TAKEOFF_DEG")
+
     # 项目根（src/smartrum 的上两级）
     @property
     def project_root(self) -> Path:

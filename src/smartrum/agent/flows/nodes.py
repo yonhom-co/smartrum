@@ -21,6 +21,7 @@ from smartrum.agent.state import NodeMeta, SharedState
 from smartrum.agent.tools import make_tool_map
 from smartrum.core import elements as E
 from smartrum.core.baseline import estimate_baseline, net_spectrum
+from smartrum.core.fp import invert
 from smartrum.core.peaks import detect_peaks
 from smartrum.core.plotting import render_spectrum
 from smartrum.core.qc import compute_qc
@@ -32,9 +33,12 @@ from smartrum.models import (
     Confidence,
     DetectorType,
     ElementAssignment,
+    InstrumentParams,
     Interpretation,
     LodBasis,
     Peak,
+    QuantResult,
+    QuantTier,
     SampleInfo,
 )
 
@@ -306,6 +310,81 @@ def _parse_assignments(items: list[dict], peaks: list[Peak]) -> list[ElementAssi
 
 
 # --------------------------------------------------------------------------- #
+# 5.5 FPInvertNode（决策路由：tier_c FP 物理反演 / tier_a 经验）
+# --------------------------------------------------------------------------- #
+def _measured_from_state(state: SharedState) -> tuple[dict, list[int]]:
+    """从 state.peaks + state.assignments 构造 FP 反演输入。
+
+    返回 ({(Z, line_macro): net_counts}, [Z...])；同元素同线取最大净计数。
+    """
+    peaks_by_idx = {p.index: p for p in state.peaks}
+    measured: dict = {}
+    z_list: list[int] = []
+    for a in state.assignments:
+        if not a.element:
+            continue
+        pk = peaks_by_idx.get(a.peak_idx)
+        if pk is None or pk.net_counts <= 0:
+            continue
+        macro = E.line_name_to_macro(a.line)
+        if macro is None:
+            continue
+        z = E.symbol_to_z(a.element)
+        key = (z, macro)
+        measured[key] = max(measured.get(key, 0.0), float(pk.net_counts))
+        z_list.append(z)
+    return measured, list(dict.fromkeys(z_list))
+
+
+class FPInvertNode(Node):
+    """FP 物理反演（Tier C）：peaks+assignments+仪器 → invert → quant(tier_c)+structure。
+
+    quant_tier ∈ {tier_c, auto} 时跑 FP；失败或 tier_a → 降级路由到 QuantNode(tier_a)。
+    post 返回 "tier_c"(→QC，跳过 Quant) 或 "tier_a"(→Quant)。
+    """
+
+    def prep(self, shared: dict) -> SharedState:
+        return shared["state"]
+
+    def exec(self, state: SharedState) -> dict:
+        from smartrum.agent.state import get_settings as _gs
+        s = _gs()
+        if s.quant_tier not in ("tier_c", "auto"):
+            return {"ok": True, "action": "tier_a", "degraded": False,
+                    "reason": "quant_tier 非 tier_c/auto（预期跳过）"}
+        measured, z_list = _measured_from_state(state)
+        if not measured or not z_list:
+            return {"ok": True, "action": "tier_a", "degraded": True,
+                    "reason": "无可用归属/峰净计数"}
+        inst = InstrumentParams(tube_kv=s.fp_tube_kv, anode=s.fp_anode,
+                                incidence_deg=s.fp_incidence_deg, takeoff_deg=s.fp_takeoff_deg)
+        try:
+            struct = invert(measured, z_list, inst)
+            comp = struct.layers[0].composition if struct.layers else {}
+            if not comp:
+                raise ValueError("invert 返回空成分")
+            state.quant = [
+                QuantResult(element=el, concentration=frac,
+                            form=ConcentrationForm.WT_PCT, tier=QuantTier.TIER_C,
+                            detected=True, note="FP 物理反演")
+                for el, frac in comp.items() if frac > 0
+            ]
+            state.structure = struct
+            return {"ok": True, "action": "tier_c", "degraded": False, "n": len(state.quant)}
+        except Exception as e:
+            return {"ok": True, "action": "tier_a", "degraded": True, "reason": f"FP 失败: {e}"}
+
+    def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
+        state: SharedState = prep_res
+        action = exec_res.get("action", "tier_a")
+        warnings: list[str] = []
+        if action == "tier_a" and exec_res.get("degraded"):
+            warnings.append(f"FP 降级 Tier A：{exec_res.get('reason', '未知')}")
+        state.add_meta(NodeMeta(name="FPInvert", ok=True, action=action, warnings=warnings))
+        return action
+
+
+# --------------------------------------------------------------------------- #
 # 6. QuantNode（条件路由：tierA/tierB）
 # --------------------------------------------------------------------------- #
 class QuantNode(Node):
@@ -559,6 +638,7 @@ __all__ = [
     "AssignNode",
     "BaselineNode",
     "DetectPeaksNode",
+    "FPInvertNode",
     "ImageCalibNode",
     "InterpretNode",
     "LoadNode",

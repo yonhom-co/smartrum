@@ -126,7 +126,8 @@ def forward_model(structure, instrument, lines: Iterable[tuple[int, int]]) -> di
                     continue
                 if edge < eb < kv:
                     breaks.append(eb)
-        val, _ = quad(integrand, edge, kv, limit=100, points=sorted(set(breaks)))
+        val, _ = quad(integrand, edge, kv, limit=100, points=sorted(set(breaks)),
+                      epsabs=1e-9, epsrel=1e-3)
         out[(z, line)] = max(0.0, c_z * val)
     return out
 
