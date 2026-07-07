@@ -33,8 +33,9 @@ class Confidence(str, Enum):
 
 
 class QuantTier(str, Enum):
-    TIER_A = "tier_a"  # 无标样半定量
+    TIER_A = "tier_a"  # 无标样半定量（经验灵敏度归一）
     TIER_B = "tier_b"  # 有标样校准
+    TIER_C = "tier_c"  # FP 物理反演（无标样，物理建模）
 
 
 class ConcentrationForm(str, Enum):
@@ -192,6 +193,32 @@ class QCInfo(BaseModel):
 
 
 # --------------------------------------------------------------------------- #
+# FP 物理反演（阶段 7）：结构 + 仪器
+# --------------------------------------------------------------------------- #
+class Layer(BaseModel):
+    """单层：元素质量分数 + 厚度。thickness_um=0 表示体相（bulk）。"""
+
+    composition: dict[str, float] = Field(default_factory=dict)  # 元素符号 → 质量分数（和≈1）
+    thickness_um: float = 0.0
+
+
+class Structure(BaseModel):
+    """样品结构（层列表，顶到底）。v1 仅用单层 bulk。"""
+
+    layers: list[Layer] = Field(default_factory=list)
+
+
+class InstrumentParams(BaseModel):
+    """XRF 仪器参数（FP 正向/反演用）。"""
+
+    tube_kv: float = 50.0  # 管电压 kV
+    anode: str = "Rh"  # 靶材（特征线，v1 仅连续谱）
+    incidence_deg: float = 45.0  # 入射角（相对样品表面）
+    takeoff_deg: float = 45.0  # 出射角
+    detector_eff: Optional[dict] = None  # 探测器效率曲线（v1 省略=全局系数）
+
+
+# --------------------------------------------------------------------------- #
 # 样品信息与报告
 # --------------------------------------------------------------------------- #
 class SampleInfo(BaseModel):
@@ -239,7 +266,9 @@ __all__ = [
     "DataSource",
     "DetectorType",
     "ElementAssignment",
+    "InstrumentParams",
     "Interpretation",
+    "Layer",
     "LodBasis",
     "Peak",
     "QCElement",
@@ -248,4 +277,5 @@ __all__ = [
     "QuantTier",
     "SampleInfo",
     "Spectrum",
+    "Structure",
 ]
