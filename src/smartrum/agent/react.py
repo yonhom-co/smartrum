@@ -177,9 +177,21 @@ def run_react(
                 ctx.warnings.extend(out.warnings)
                 return out
             n_turns += 1
-            resp = client.chat.completions.create(
-                model=model, messages=messages, tools=tools, max_tokens=4096,
-            )
+            try:
+                resp = client.chat.completions.create(
+                    model=model, messages=messages, tools=tools, max_tokens=4096,
+                )
+            except Exception as e:
+                # LLM 调用失败（模型名错/网络/限流/超时）→ 降级收口，不致整个分析崩溃。
+                # 与「无 key 降级」一致：决策节点据此走确定性兜底，分析仍可达。
+                w = [f"LLM 调用异常: {e}，节点降级"]
+                if ctx:
+                    ctx.warnings.extend(w)
+                return ReactOutcome(
+                    result={"_degraded": True, "reason": f"LLM 调用失败: {e}"},
+                    warnings=w, n_turns=n_turns,
+                    tokens_in=tokens_in, tokens_out=tokens_out, degraded=True,
+                )
             usage = resp.usage
             tokens_in += getattr(usage, "prompt_tokens", 0)
             tokens_out += getattr(usage, "completion_tokens", 0)

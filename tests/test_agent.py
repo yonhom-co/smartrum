@@ -380,6 +380,7 @@ def llm_env(monkeypatch, tmp_path):
 
     s = get_settings()
     monkeypatch.setattr(s, "llm_api_key", "test-key")
+    monkeypatch.setattr(s, "quant_tier", "tier_c")  # Assign/Anomaly 仅 tier_c 走 LLM 路径
     monkeypatch.setattr(s, "output_dir", tmp_path)
     monkeypatch.setattr(cfg, "get_settings", lambda: s)
     monkeypatch.setattr(st, "get_settings", lambda: s)

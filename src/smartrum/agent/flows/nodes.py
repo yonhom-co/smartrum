@@ -220,19 +220,25 @@ class AssignNode(Node):
 
     def exec(self, state: SharedState) -> dict:
         from smartrum.agent.state import get_settings as _gs
-        if not _gs().llm_api_key:
-            # 无 key：用确定性归属（core.elements.assign_elements）
+        s = _gs()
+        # tier_a 模式：FP 未启用，LLM 的 initial_guess 无下游消费者 → 直接确定性归属，
+        # 省 ~380k token/次且归属更稳（LLM 在 tier_a 无增量价值）。
+        # 仅 tier_c/auto（FP 模式）才调 LLM 给 initial_guess 加速反演。
+        if not s.llm_api_key or s.quant_tier == "tier_a":
             asgn, arts, off = E.assign_elements(
                 state.peaks, energy_uncalibrated=state.spectrum.energy_uncalibrated
             )
             state.assignments = asgn
             state.artifact_peaks = arts
             state.energy_offset = off
+            reason = ("无 API key，用确定性归属" if not s.llm_api_key
+                      else "tier_a 模式：FP 未启用，确定性归属（省 LLM token）")
             return {"ok": True, "degraded": True, "n_assigned": sum(1 for a in asgn if a.element),
-                    "reason": "无 API key，用确定性归属"}
+                    "tokens": (0, 0), "reason": reason}
 
         tm = make_tool_map(state)
-        outcome = run_react(ASSIGN_PROMPT, tm, max_turns=8)
+        # max_turns=16：pro 实测 ~8 turns 收口，给 2x 余量防非确定性降级。
+        outcome = run_react(ASSIGN_PROMPT, tm, max_turns=16)
         result = outcome.result
         n_turns = outcome.n_turns
         # 把 LLM 结论写回 state
@@ -263,7 +269,7 @@ class AssignNode(Node):
         state.artifact_peaks = arts
         state.energy_offset = off
         return {"ok": True, "degraded": True, "n_assigned": sum(1 for a in asgn if a.element),
-                "n_turns": n_turns,
+                "n_turns": n_turns, "tokens": (outcome.tokens_in, outcome.tokens_out),
                 "reason": "LLM 降级，用确定性归属", "warnings": outcome.warnings}
 
     def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
