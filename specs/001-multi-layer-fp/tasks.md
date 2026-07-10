@@ -158,3 +158,13 @@ Task T010: UI 双层输入 in src/smartrum/app/streamlit_app.py
 - 加法演进：无新 DAG 节点（`FPInvertNode` 扩展），SOP 不变，eval `_SOP` 不变；单层 `forward_model`/`invert` 保留（FR-006 不回归）。
 - 真实样品定性（SC-003）：无 ground truth，仅定性 + 专家目检（Q3）；量化回收靠合成样品。
 - 提交粒度：每任务或逻辑组一提交；`outputs/` gitignore。
+
+
+## Phase 7: Convergence
+
+> /speckit-converge 评估代码 vs spec/plan/tasks 后追加的剩余工作（不改动既有任务）。
+
+- [ ] T019 补 FPInvertNode 多层降级判据：invert_multilayer 收敛但残差超阈 / least_squares status≠success / 厚度撞 Bounds 端点时降级单层（现仅异常降级，缺残差/状态/Bounds 判据） per FR-004/SC-004/research.md §4 (partial)
+- [ ] T020 增 Au|Cu 多层回收测试（Au L 线 La1 + Cu K 线 @50kV）：验证 L 线多层路径 + spec US1/AC1 镀金场景（现仅 Cu|Fe K 线测试） per US1/AC1/FR-005 (partial)
+- [ ] T021 QuantResult 增 layer_idx 字段、报告 context 按 layer_idx 分层（data-model.md 指定；现用 note 替代） per data-model.md (partial)
+- [ ] T022 增多层 edge case 降级测试：极薄镀层退化为单层 / 镀层-基底元素重叠 / 单层误声明多层 -> 降级 per spec Edge Cases (partial)
