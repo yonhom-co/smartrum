@@ -193,6 +193,101 @@ def _companion_line(z: int, series: str) -> Optional[tuple[str, float, float]]:
     return None
 
 
+def _l_line_fingerprint(
+    z: int,
+    peaks_by_e: list[Peak],
+    lines: list[dict],
+    offset: float = 0.0,
+    tol: float = 0.15,
+) -> tuple[bool, str]:
+    """检查元素 z 的 L 线系在峰列表中是否按理论比例出现（多线指纹）。
+
+    用于 K/L 歧义区裁决：高 Z 元素若真实存在，其 La1/Lb1/Lg1/Lb2 会按理论
+    RadRate 比例同时出现。要求主线 La1 检出 + 至少 2 条伴线强度比落在理论
+    ×[0.2, 1.8] 内（即 La1+≥2 伴线=≥3 条 L 线自洽），才判指纹成立。
+    （保护纯 K 元素不被误判为 L）。
+
+    主线/伴线均用 tol 容差（严于 _check_consistency 的 tol×1.8，降低密集谱假阳性）。
+    """
+    try:
+        la1_e = line_energy(z, xraylib.LA1_LINE)
+        la1_p = line_probability(z, xraylib.LA1_LINE)
+    except Exception:
+        return False, "无 La1"
+    if la1_p <= 0:
+        return False, "La1 概率为 0"
+
+    ftol = min(tol, 0.12)  # 限匹配窗，防大 fwhm 宽峰 tol 失控致密集谱假阳性
+    la1_peak = _nearest_peak_at(peaks_by_e, la1_e + offset, ftol)
+    if la1_peak is None or la1_peak.height <= 0:
+        return False, "La1 未检出"
+    # La1 主线峰若被强 K 自洽占用(Kβ 检出)，则属 K 元素，不算 L 的 La1
+    # (防止 Ca Kα 3.69 被误当 Te La1 3.77、Fe Kα 6.40 被误当 Dy La1 6.49)
+    la1_k = _best_match(la1_peak.center_kev - offset, ftol, lines, "K")
+    if la1_k is not None and _k_beta_confirmed(
+        la1_k["z"], la1_peak, peaks_by_e, ftol, offset
+    ):
+        return False, "La1 峰为强 K 自洽"
+
+    companions = [
+        ("Lb1", xraylib.LB1_LINE),
+        ("Lb2", xraylib.LB2_LINE),
+        ("Lg1", xraylib.LG1_LINE),
+        ("La2", xraylib.LA2_LINE),
+    ]
+    matched = 0
+    names: list[str] = []
+    for name, macro in companions:
+        try:
+            e = line_energy(z, macro)
+            p = line_probability(z, macro)
+        except Exception:
+            continue
+        if p <= 0 or e <= 0:
+            continue
+        pk = _nearest_peak_at(peaks_by_e, e + offset, ftol)
+        if pk is None or pk.height <= 0:
+            continue
+        # 避免伴线匹配到主线自身（La2 离 La1 近时可能落到同一峰）
+        if pk is la1_peak:
+            continue
+        ratio_theory = p / la1_p
+        ratio_obs = pk.height / la1_peak.height
+        lo, hi = ratio_theory * 0.2, ratio_theory * 1.8
+        if lo <= ratio_obs <= hi:
+            matched += 1
+            names.append(name)
+    ok = matched >= 2
+    return ok, f"La1+{'+'.join(names) if names else '无'}伴线自洽({matched}, 需≥2)"
+
+
+def _k_beta_confirmed(
+    z: int, pk: Peak, peaks_by_e: list[Peak], tol: float, offset: float = 0.0
+) -> bool:
+    """K 候选的 Kβ1 伴线是否检出且强度比自洽（强 K 证据）。
+
+    主量 K 元素(Fe/Ca/…)的 Kβ 伴线应检出且 Kβ/Kα≈0.13(±80%)。Kβ 检出且自洽
+    -> 强 K，优先于 L 候选（护 Fe/Ca 不被 L 线簇误抢）；Kβ 未检出(孤 K 峰，
+    可能是 L 线误判)-> 弱 K，交 L 多线指纹裁决。伴线窗用 tol（非 tol×1.8）
+    避免抓到邻元素峰（如 Ge Kβ 10.98 误抓 Bi Lα 10.75）。
+    """
+    try:
+        kb_e = line_energy(z, xraylib.KB1_LINE)
+        ka_p = line_probability(z, xraylib.KA1_LINE)
+        kb_p = line_probability(z, xraylib.KB1_LINE)
+    except Exception:
+        return False
+    if ka_p <= 0 or pk.height <= 0:
+        return False
+    kb_peak = _nearest_peak_at(peaks_by_e, kb_e + offset, tol * 1.8)
+    if kb_peak is None or kb_peak.height <= 0:
+        return False  # Kβ 未检出 -> 弱 K
+    ratio_theory = kb_p / ka_p
+    ratio_obs = kb_peak.height / pk.height
+    lo, hi = ratio_theory * 0.2, ratio_theory * 1.8
+    return lo <= ratio_obs <= hi
+
+
 def estimate_energy_offset(peaks: list[Peak], max_offset: float = 0.3) -> float:
     """全局能量轴 offset 校准（U#1 配套）。
 
@@ -345,43 +440,69 @@ def _choose_line(
        - 若最近的是 Kβ（Ka1/Ka2），检查该元素 Kα 是否已作为更强的峰存在——
          若存在，则本峰是 Kβ 伴线（合理）；否则倾向认为是邻元素 Kα 误判，
          在 toler 内重搜 Kα。
-    3. K 系无候选再退到 L 系（最近）。
+    3. K/L 歧义裁决：容差内有 L 候选时，对最近 L 候选做 L 多线指纹
+       (_l_line_fingerprint)；La1+伴线按比例自洽则偏向 L，否则用 K
+       （修 Au L->Ge/Bi/Pt、稀土 L->Ti/V/Cr 的系统性误归）。
+    4. K 系无候选再退到 L 系（最近）。
     """
     k_cands = [r for r in lines if r["series"] == "K" and abs(r["kev"] - energy) <= tol]
     k_cands.sort(key=lambda r: abs(r["kev"] - energy))
 
+    k_choice: Optional[dict] = None
     if k_cands:
         ka = [c for c in k_cands if c["line"] in ("Ka1", "Ka2")]
-        kb = [c for c in k_cands if c["line"] in ("Kb1", "Kb2")]
 
         if pk.snr >= 10 and ka:
             # 强峰优先 Kα
-            return ka[0], "K"
+            k_choice = ka[0]
+        else:
+            # 弱峰或无 Kα 候选：取最近的 K 系；若是 Kβ，验证伴线
+            nearest = k_cands[0]
+            if nearest["line"] in ("Kb1", "Kb2") and pk.snr >= 10:
+                # 检查该元素 Kα 是否作为更强峰存在（说明本峰确是 Kβ 伴线）
+                z = nearest["z"]
+                try:
+                    ka_kev = line_energy(z, xraylib.KA1_LINE) + offset
+                except Exception:
+                    ka_kev = None
+                if ka_kev is not None:
+                    ka_peak = _nearest_peak_at(peaks_by_e, ka_kev, tol * 2.0)
+                    if ka_peak is not None and ka_peak.height >= pk.height:
+                        k_choice = nearest  # 确为 Kβ 伴线
+                # 否则若有 Kα 候选更可信
+                if k_choice is None and ka:
+                    k_choice = ka[0]
+            if k_choice is None:
+                k_choice = nearest
 
-        # 弱峰或无 Kα 候选：取最近的 K 系；若是 Kβ，验证伴线
-        nearest = k_cands[0]
-        if nearest["line"] in ("Kb1", "Kb2") and pk.snr >= 10:
-            # 检查该元素 Kα 是否作为更强峰存在（说明本峰确是 Kβ 伴线）
-            z = nearest["z"]
-            try:
-                ka_kev = line_energy(z, xraylib.KA1_LINE) + offset
-            except Exception:
-                ka_kev = None
-            if ka_kev is not None:
-                ka_peak = _nearest_peak_at(peaks_by_e, ka_kev, tol * 2.0)
-                if ka_peak is not None and ka_peak.height >= pk.height:
-                    return nearest, "K"  # 确为 Kβ 伴线
-            # 否则若有 Kα 候选更可信
-            if ka:
-                return ka[0], "K"
-        return nearest, "K"
-
-    # 退到 L 系
+    # -- K/L 歧义裁决：严格条件，Kβ 强自洽优先 -- #
+    # 仅当 K 候选是孤 Kα（Kβ 未自洽）且某 L 候选 La1 主线就在当前峰（防 K 主峰
+    # 被误当 La1）+ L 多线指纹自洽时才偏 L。Kβ 自洽的 K 主峰(Fe/Ca)、Kβ 候选、
+    # La1 远离当前峰的 L 候选均不触发 -> 保护真实谱定量不被 L 线簇稀释。
     l_cands = [r for r in lines if r["series"] == "L" and abs(r["kev"] - energy) <= tol]
     if l_cands:
         l_cands.sort(key=lambda r: abs(r["kev"] - energy))
+        if k_choice is not None:
+            if k_choice["line"] in ("Ka1", "Ka2") and not _k_beta_confirmed(
+                k_choice["z"], pk, peaks_by_e, tol, offset
+            ):
+                for l_cand in l_cands:
+                    z_l = l_cand["z"]
+                    try:
+                        la1_e = line_energy(z_l, xraylib.LA1_LINE)
+                    except Exception:
+                        continue
+                    if abs(la1_e - energy) > tol:
+                        continue  # La1 主线不在当前峰 -> 跳过（防 K 主峰被当 La1）
+                    l_ok, _ = _l_line_fingerprint(z_l, peaks_by_e, lines, offset, tol)
+                    if l_ok:
+                        return l_cand, "L"
+            return k_choice, "K"
+        # 无 K 候选 -> 退 L（原逻辑，取最近，不要求指纹）
         return l_cands[0], "L"
 
+    if k_choice is not None:
+        return k_choice, "K"
     return None, None
 
 
