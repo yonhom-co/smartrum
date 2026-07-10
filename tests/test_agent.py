@@ -1,7 +1,8 @@
 """Agent 编排层回归测试（阶段 3 出口验收 + U#8/U#9 契约）。
 
 默认全走确定性兜底（无 LLM key），保证测试可离线复现。
-LLM 路径用 SMARTRUM_RUN_LLM_TESTS=1 显式开启，默认跳过。
+不 mock LLM（宪法 v2.0.0 原则 IV）：LLM 决策分支仅由真实 LLM 测试覆盖，
+用 SMARTRUM_RUN_LLM_TESTS=1 + 真实 DEEPSEEK_API_KEY 显式开启，默认跳过。
 """
 
 from __future__ import annotations
@@ -369,24 +370,6 @@ def test_png_triggers_needs_calib(det, png_path):
     assert any("手填标定" in w for w in ic.warnings)
 
 
-# --------------------------------------------------------------------------- #
-# LLM 路径（mock run_react，确定性）—— 验证遗留修复
-# --------------------------------------------------------------------------- #
-@pytest.fixture
-def llm_env(monkeypatch, tmp_path):
-    """开 LLM 分支（key 非空）+ tmp 输出；run_react 由各 test 自行 mock。"""
-    import smartrum.agent.state as st
-    import smartrum.config as cfg
-
-    s = get_settings()
-    monkeypatch.setattr(s, "llm_api_key", "test-key")
-    monkeypatch.setattr(s, "quant_tier", "tier_c")  # Assign/Anomaly 仅 tier_c 走 LLM 路径
-    monkeypatch.setattr(s, "output_dir", tmp_path)
-    monkeypatch.setattr(cfg, "get_settings", lambda: s)
-    monkeypatch.setattr(st, "get_settings", lambda: s)
-    return s
-
-
 @pytest.fixture
 def synth_state():
     """合成 state：3 个已知能量峰（Ca3.69/Fe6.40/Zn8.64），供 LLM emit 精确对应。"""
@@ -408,7 +391,7 @@ def synth_state():
     return state
 
 
-# LLM emit（peak_kev 对应合成峰）
+# 合成 emit 数据（peak_kev 对应合成峰）-- 仅作 _parse_assignments 的输入，不触发 LLM
 _LLM_EMIT = [
     {"peak_kev": 3.69, "element": "Ca", "line": "Ka1", "theoretical_kev": 3.692,
      "confidence": "confirmed", "consistency_ok": True, "note": ""},
@@ -428,105 +411,6 @@ def test_parse_assignments_maps_peak_kev_to_nearest(synth_state):
     assert [a.element for a in asgn] == ["Ca", "Fe", "Zn"]
 
 
-def test_assign_node_llm_path_mocked(llm_env, synth_state, monkeypatch):
-    """LLM 成功路径（mock run_react）：归属写回、peak_idx 正确、n_turns 入 meta。"""
-    from smartrum.agent.flows import nodes
-    from smartrum.agent.flows.nodes import AssignNode
-    from smartrum.agent.react import ReactOutcome
-
-    def fake_react(prompt, tool_map, **kw):
-        return ReactOutcome(
-            result={"energy_offset": 0.02, "assignments": _LLM_EMIT},
-            warnings=[], n_turns=3, tokens_in=100, tokens_out=50, degraded=False)
-
-    monkeypatch.setattr(nodes, "run_react", fake_react)
-
-    an = AssignNode()
-    shared = synth_state.to_shared_dict()
-    exec_res = an.exec(synth_state)
-    an.post(shared, an.prep(shared), exec_res)
-
-    assert exec_res["ok"] and not exec_res["degraded"]
-    assert exec_res["n_turns"] == 3
-    assert [a.peak_idx for a in synth_state.assignments] == [0, 1, 2]
-    assert synth_state.energy_offset == 0.02
-    m = synth_state.meta[-1]
-    assert m.name == "Assign" and m.n_turns == 3 and m.tokens_in == 100
-
-
-def test_assign_node_llm_empty_emit_falls_back(llm_env, synth_state, monkeypatch):
-    """遗留#3：LLM 未产出归属 → 回退确定性（不致 quant 空/report=None）。"""
-    from smartrum.agent.flows import nodes
-    from smartrum.agent.flows.nodes import AssignNode
-    from smartrum.agent.react import ReactOutcome
-
-    monkeypatch.setattr(nodes, "run_react", lambda p, t, **k: ReactOutcome(
-        result={"energy_offset": 0.0, "assignments": []}, warnings=[],
-        n_turns=2, tokens_in=10, tokens_out=5, degraded=False))
-
-    an = AssignNode()
-    exec_res = an.exec(synth_state)
-    assert exec_res["degraded"], "空归属应回退确定性"
-    assert len(synth_state.assignments) > 0  # 确定性归属非空
-
-
-def test_assign_node_llm_degraded_falls_back(llm_env, synth_state, monkeypatch):
-    """ReAct 未收口（degraded）→ 回退确定性。"""
-    from smartrum.agent.flows import nodes
-    from smartrum.agent.flows.nodes import AssignNode
-    from smartrum.agent.react import ReactOutcome
-
-    monkeypatch.setattr(nodes, "run_react", lambda p, t, **k: ReactOutcome(
-        result={"_degraded": True}, warnings=["未收口"], n_turns=8,
-        tokens_in=200, tokens_out=100, degraded=True))
-
-    an = AssignNode()
-    exec_res = an.exec(synth_state)
-    assert exec_res["degraded"]
-    assert "LLM 降级" in exec_res.get("reason", "")
-
-
-def test_assign_llm_then_quant_distinct_nets(llm_env, synth_state, monkeypatch):
-    """遗留#1+#3：peak_idx 修复后，各元素经 QuantNode 取到不同 net（非全映射 peaks[0]）。"""
-    from smartrum.agent.flows import nodes
-    from smartrum.agent.flows.nodes import AssignNode, QuantNode
-    from smartrum.agent.react import ReactOutcome
-
-    monkeypatch.setattr(nodes, "run_react", lambda p, t, **k: ReactOutcome(
-        result={"energy_offset": 0.0, "assignments": _LLM_EMIT}, warnings=[],
-        n_turns=3, tokens_in=100, tokens_out=50, degraded=False))
-
-    shared = synth_state.to_shared_dict()
-    an = AssignNode()
-    an.post(shared, an.prep(shared), an.exec(synth_state))
-    qn = QuantNode()
-    qn.post(shared, qn.prep(shared), qn.exec(synth_state))
-
-    qs = synth_state.quant
-    assert {q.element for q in qs} == {"Ca", "Fe", "Zn"}
-    nets = {q.net_counts for q in qs}
-    assert nets == {5000.0, 3000.0, 1200.0}, (
-        f"各元素 net 应不同（peak_idx 映射正确），实际 {nets}")
-
-
-def test_imagecalib_llm_records_n_turns(llm_env, synth_state, monkeypatch):
-    """ImageCalib LLM 路径：n_turns/tokens 入 meta。"""
-    from smartrum.agent.flows import nodes
-    from smartrum.agent.flows.nodes import ImageCalibNode
-    from smartrum.agent.react import ReactOutcome
-
-    monkeypatch.setattr(nodes, "run_react", lambda p, t, **k: ReactOutcome(
-        result={"needs_calib": False, "reason": "tabular"}, warnings=[],
-        n_turns=1, tokens_in=50, tokens_out=20, degraded=False))
-
-    ic = ImageCalibNode()
-    shared = synth_state.to_shared_dict()
-    action = ic.post(shared, ic.prep(shared), ic.exec(synth_state))
-    assert action == "default"
-    m = synth_state.meta[-1]
-    assert m.name == "ImageCalib" and m.n_turns == 1 and m.tokens_in == 50
-
-
 # --------------------------------------------------------------------------- #
 # InterpretNode（LLM 数据解读，报告末尾段落）
 # --------------------------------------------------------------------------- #
@@ -538,103 +422,6 @@ def test_interpret_node_no_key_skips(det, xlsx_path):
     assert r.interpretation is None
     m = next(x for x in r.meta if x.name == "Interpret")
     assert any("无 API key" in w for w in m.warnings)
-
-
-def test_interpret_node_llm_path_mocked(llm_env, synth_state, monkeypatch):
-    """有 key（mock run_react）：emit_result → Interpretation 正确解析回写。"""
-    from smartrum.agent.flows import nodes
-    from smartrum.agent.flows.nodes import InterpretNode
-    from smartrum.agent.react import ReactOutcome
-
-    monkeypatch.setattr(nodes, "run_react", lambda p, t, **k: ReactOutcome(
-        result={"overview": "Fe 为主量元素，谱线自洽性良好。",
-                "findings": ["Kβ/Kα 比例 0.144 与理论 0.135 吻合，归属可信"],
-                "anomalies": ["能量轴未标定，定量仅供参考"]},
-        warnings=[], n_turns=1, tokens_in=120, tokens_out=80, degraded=False))
-
-    shared = synth_state.to_shared_dict()
-    nd = InterpretNode()
-    exec_res = nd.exec(synth_state)
-    nd.post(shared, nd.prep(shared), exec_res)
-
-    assert exec_res["ok"] and not exec_res["degraded"]
-    assert synth_state.interpretation is not None
-    assert "Fe 为主量" in synth_state.interpretation.overview
-    assert synth_state.interpretation.findings == ["Kβ/Kα 比例 0.144 与理论 0.135 吻合，归属可信"]
-    assert synth_state.interpretation.anomalies == ["能量轴未标定，定量仅供参考"]
-    m = synth_state.meta[-1]
-    assert m.name == "Interpret" and m.n_turns == 1 and m.tokens_in == 120
-
-
-def test_interpret_node_empty_emit_degrades(llm_env, synth_state, monkeypatch):
-    """LLM 未产出 overview/findings → 降级（interpretation=None），不抛。"""
-    from smartrum.agent.flows import nodes
-    from smartrum.agent.flows.nodes import InterpretNode
-    from smartrum.agent.react import ReactOutcome
-
-    monkeypatch.setattr(nodes, "run_react", lambda p, t, **k: ReactOutcome(
-        result={"overview": "", "findings": [], "anomalies": []},
-        warnings=[], n_turns=1, tokens_in=10, tokens_out=5, degraded=False))
-
-    nd = InterpretNode()
-    exec_res = nd.exec(synth_state)
-    assert exec_res["ok"] and exec_res["degraded"]
-    assert synth_state.interpretation is None
-
-
-def test_interpret_node_passes_budget_exempt(llm_env, synth_state, monkeypatch):
-    """InterpretNode 对 run_react 传 budget_exempt=True（不被 Assign 烧掉的预算挤掉）。"""
-    from smartrum.agent.flows import nodes
-    from smartrum.agent.flows.nodes import InterpretNode
-    from smartrum.agent.react import ReactOutcome
-
-    captured = {}
-
-    def fake(prompt, tool_map, **kw):
-        captured.update(kw)
-        return ReactOutcome(result={"overview": "x", "findings": []}, warnings=[],
-                            n_turns=1, tokens_in=10, tokens_out=5, degraded=False)
-
-    monkeypatch.setattr(nodes, "run_react", fake)
-    InterpretNode().exec(synth_state)
-    assert captured.get("budget_exempt") is True
-
-
-def _fake_emit_client():
-    """假 OpenAI client：第一次调用即 emit_result。"""
-    import json
-    from types import SimpleNamespace as NS
-
-    def create(**kw):
-        msg = NS(
-            content=None,
-            tool_calls=[NS(id="c1", type="function", function=NS(
-                name="emit_result",
-                arguments=json.dumps({"result": {"overview": "x", "findings": ["a"]},
-                                       "warnings": []})))],
-        )
-        return NS(choices=[NS(message=msg)],
-                  usage=NS(prompt_tokens=100, completion_tokens=10))
-
-    return NS(chat=NS(completions=NS(create=create)))
-
-
-def test_run_react_budget_exempt_ignores_limit(llm_env, monkeypatch):
-    """budget_exempt=True：预算已超仍跑完 emit；False：超预算降级。"""
-    import smartrum.agent.react as R
-    from smartrum.agent.react import ReactCtx, run_react, set_react_ctx
-
-    monkeypatch.setattr(R, "_client", lambda: _fake_emit_client())
-    set_react_ctx(ReactCtx(budget_tokens=1))  # 必然超
-    try:
-        out_exempt = run_react("p", {}, budget_exempt=True)
-        assert not out_exempt.degraded
-        assert out_exempt.result == {"overview": "x", "findings": ["a"]}
-        # 不 exempt → 累计已超 1，pre-check 立即降级
-        out_gated = run_react("p", {}, budget_exempt=False)
-        assert out_gated.degraded
-    finally:
-        set_react_ctx(None)
 
 
 # --------------------------------------------------------------------------- #
@@ -689,7 +476,6 @@ def test_eval_writes_eval_json(det, xlsx_path, tmp_path):
         assert r["report_complete"]
         assert r["no_qc_skip"]
         assert r["qc_present"]
-
 
 
 # --------------------------------------------------------------------------- #
@@ -781,21 +567,6 @@ def test_fpinvert_tier_c_no_peaks_falls_back(fp_env):
     assert m.name == "FPInvert" and any("降级" in w for w in m.warnings)
 
 
-def test_assign_node_emits_initial_guess(llm_env, synth_state, monkeypatch):
-    """LLM emit 含 initial_guess → 写回 state.initial_guess（供 FP 初值，阶段 8）。"""
-    from smartrum.agent.flows import nodes
-    from smartrum.agent.flows.nodes import AssignNode
-    from smartrum.agent.react import ReactOutcome
-
-    monkeypatch.setattr(nodes, "run_react", lambda p, t, **k: ReactOutcome(
-        result={"energy_offset": 0.0, "assignments": _LLM_EMIT,
-                "initial_guess": {"Ca": 0.3, "Fe": 0.5, "Zn": 0.2}},
-        warnings=[], n_turns=2, tokens_in=50, tokens_out=20, degraded=False))
-    an = AssignNode()
-    an.exec(synth_state)
-    assert synth_state.initial_guess == {"Ca": 0.3, "Fe": 0.5, "Zn": 0.2}
-
-
 # --------------------------------------------------------------------------- #
 # AnomalyDetectorNode（阶段 9 异常检测）
 # --------------------------------------------------------------------------- #
@@ -811,23 +582,3 @@ def test_anomaly_tier_a_skips(det, synth_state):
     m = synth_state.meta[-1]
     assert m.name == "Anomaly" and m.warnings == []
 
-
-def test_anomaly_tier_c_llm_warns(llm_env, synth_state, monkeypatch):
-    """tier_c + key（mock run_react 高 severity）→ state.anomaly 设置 + meta 告警。"""
-    from smartrum.agent.flows import nodes
-    from smartrum.agent.flows.nodes import AnomalyDetectorNode
-    from smartrum.agent.react import ReactOutcome
-    monkeypatch.setattr(llm_env, "quant_tier", "tier_c")  # 经 monkeypatch 恢复，避免泄漏到后续测试
-    monkeypatch.setattr(nodes, "run_react", lambda p, t, **k: ReactOutcome(
-        result={"anomalies": ["检出 Re+W+Bi，疑似假金调重"],
-                "severity": "high", "recommendation": "caution"},
-        warnings=[], n_turns=1, tokens_in=100, tokens_out=50, degraded=False))
-    shared = synth_state.to_shared_dict()
-    nd = AnomalyDetectorNode()
-    exec_res = nd.exec(synth_state)
-    nd.post(shared, nd.prep(shared), exec_res)
-    assert synth_state.anomaly is not None
-    assert synth_state.anomaly.severity == "high"
-    assert synth_state.anomaly.recommendation == "caution"
-    m = synth_state.meta[-1]
-    assert m.name == "Anomaly" and any("high" in w for w in m.warnings)
