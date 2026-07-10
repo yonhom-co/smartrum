@@ -52,22 +52,31 @@
 
 ---
 
-## 阶段 8：LLM 角色降级 + Tier B/C 路由
+## 阶段 8：LLM 角色降级 + Tier 路由 ✅ 已落地（option B / 宪法 v2.1）
 
-**目标**：LLM 从"定归属"改为"给 FP 初值/约束"，FP 出物理真值；Tier A/B/C 自动选择。
+> 实现偏离原计划：原计划"LLM 仍做归属"，经宪法 v2.1「首要优先级」（准确性优先）改为
+> **LLM 不做归属**、归属全确定性；LLM 仅给 FP 初值。详见宪法原则 I + commit 271c4b8。
 
-### 改动
-- `AssignNode`（重构，不重写）：
-  - LLM 仍做**归属**（峰→元素/线，属模式识别，AI 可做）。
-  - `emit_result` 增 `initial_guess`（元素粗浓度区间 / 合金体系提示），作为 FP 初值，**不作为最终定量**。
-  - `check_consistency` 升级为 **FP 约束**（如"该元素 Kβ 应存在"→ FP 必含该元素/层）。
-- `prompts.py` `ASSIGN_PROMPT` 增"产出 initial_guess / 约束"段；`INTERPRET_PROMPT` 适配 FP 结果。
-- `QuantNode`/`FPInvertNode` 路由：按 `SMARTRUM_QUANT_TIER` + 样品复杂度（单层→A/B，多层→C 占位）。
+**目标**：归属始终由确定性物理给出，LLM 降为"给 FP 初值"；Tier A/C 自动路由。
 
-### 测试 / 验收
-- mock LLM 给初值 → FP 收敛轮数 vs 随机初值下降。
-- LLM 给错初值时 FP 仍能收敛（鲁棒性）。
-- 验收：LLM 初值显著加速 FP 收敛（3–10×，对齐文档口径）。
+### 改动（已实现）
+- `AssignNode`（重构）：
+  - **归属始终由 `E.assign_elements()` 确定性给出**（U#3 假峰剔除 + 全局 offset 校准 + Kα/Kβ 自洽），LLM MUST NOT 产归属。
+  - LLM 仅在 `tier_c/auto` + 有 key 时跑 ReAct 产 `initial_guess`（据峰净高粗估质量分数），供 `invert()` 加速收敛；失败则 FP 用等权初值。
+  - 删 `_parse_assignments`（LLM 不产归属后死代码）。
+- `prompts.py` `ASSIGN_PROMPT` 收窄为只产 `initial_guess`（明令不输出 assignments/energy_offset）。
+- `QuantNode`/`FPInvertNode` 路由：`SMARTRUM_QUANT_TIER`（tier_a 经验 / tier_c FP），tier_c 成功直跳 QC、失败降 tier_a；SOP 双变体（`_SOP_FULL`/`_SOP_FP`）。
+
+### 未做 / 延后
+- `check_consistency` 升级为 **FP 约束**：未做（仍为可选 LLM 自检工具，未接 FP 反演约束）。
+- `tier_b`（标样校准）：未实现，仅 tier_a/tier_c。
+- `INTERPRET_PROMPT` 适配 FP 结果：待随阶段 10 垂直应用一起做。
+
+### 测试 / 验收（守宪法 v2.0：不 mock LLM）
+- 确定性基线：`test_assign_node_deterministic_authoritative`（无 key 时归属 == `E.assign_elements()`、`initial_guess=None`、非降级）。
+- 真实 LLM（gated `SMARTRUM_RUN_LLM_TESTS=1 SMARTRUM_QUANT_TIER=tier_c`）：`test_llm_path_produces_report` 验证 LLM 产 initial_guess、FP 走 tier_c、报告齐全。
+- LLM 给错初值时 FP 仍能收敛（鲁棒性）：列为 gated 真实 LLM 验收项。
+
 
 ---
 
