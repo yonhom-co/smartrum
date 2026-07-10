@@ -66,7 +66,7 @@
     <div><div class="v">{{ summary.quant_sum }}</div><div class="l">含量总和 %</div></div>
     <div><div class="v">{{ qc.overall_confidence if qc else '-' }}</div><div class="l">整体置信度</div></div>
   </div>
-  <p class="muted">本报告由 smartrum Agent 流程自动生成；定量 tier：{{ summary.tier_label or '-' }}。</p>
+  <p class="muted">本报告由大模型驱动 XRF 光谱分析系统自动生成；定量 tier：{{ summary.tier_label or '-' }}。</p>
 </section>
 
 {# ── 光谱图 ── #}

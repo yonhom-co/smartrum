@@ -60,10 +60,10 @@ except Exception:  # pragma: no cover - 依赖缺失时的回退路径
 # --------------------------------------------------------------------------- #
 def main() -> None:
     st.set_page_config(
-        page_title="Smartrum XRF 分析", page_icon="🔬", layout="wide",
+        page_title="XRF 光谱分析系统", page_icon="🔬", layout="wide",
     )
     _apply_css()
-    st.title("Smartrum · XRF 光谱分析 Agent")
+    st.title("大模型驱动 XRF 光谱分析系统")
     st.caption("PocketFlow DAG 编排 + 节点内 ReAct · 从数据到 PDF 报告全流程自主")
 
     if not _auth_gate():
