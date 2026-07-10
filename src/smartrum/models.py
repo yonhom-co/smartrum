@@ -296,6 +296,7 @@ class AnalysisReport(BaseModel):
     artifact_peaks: list[Peak] = Field(default_factory=list)  # U#3：剔除的假峰
     plot_path: Optional[str] = None
     interpretation: Optional[Interpretation] = None  # LLM 数据解读（报告末尾）
+    structure: Optional[Structure] = None  # FP 反演结构（多层时 layers>1，阶段 10）
     created_at: str = ""  # 由调用方填（脚本内不依赖 now()）
 
 

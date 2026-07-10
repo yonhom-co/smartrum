@@ -96,6 +96,12 @@ def main() -> None:
 
     sample_id, notes, quant_form, detector, lod_basis = _sample_form()
 
+    # 多层结构（可选，阶段 10）：格式 "Au|Cu" / "Au,Pt|Cu,Fe"
+    layers_str = st.text_input(
+        "多层结构（可选，格式 `Au|Cu` 顶层|基底，同层多元素逗号分隔）", value=""
+    )
+    declared_layers = _parse_layers_ui(layers_str) if layers_str.strip() else None
+
     # 图像来源：标定回退（5.1.3 / U#5）
     preloaded: Optional[Spectrum] = None
     if kind == "image":
@@ -117,6 +123,7 @@ def main() -> None:
             lod_basis=lod_basis,
             preloaded=preloaded,
             notes=notes,
+            declared_layers=declared_layers,
         )
 
     _render_results_if_any()
@@ -201,6 +208,22 @@ def _render_cost(state) -> None:
 # --------------------------------------------------------------------------- #
 # 样品信息表单（5.1.2：含量形态 U#4 + 探测器 U#7 + LOD 口径 U#2）
 # --------------------------------------------------------------------------- #
+def _parse_layers_ui(spec: str):
+    """UI 多层输入 "Au|Cu" -> LayerSpec（顶->底）。空/非法返回 None。"""
+    from smartrum.models import LayerSpec
+    parts = [p.strip() for p in spec.split("|") if p.strip()]
+    if not parts:
+        return None
+    layer_elements = [[e.strip().capitalize() for e in p.split(",") if e.strip()]
+                      for p in parts]
+    if not all(layer_elements):
+        return None
+    try:
+        return LayerSpec(n_layers=len(layer_elements), layer_elements=layer_elements)
+    except Exception:
+        return None
+
+
 def _sample_form():
     with st.expander("样品信息与分析选项", expanded=True):
         c1, c2 = st.columns(2)
@@ -374,7 +397,7 @@ def _build_calibration(pts: dict, x0_kev: float, x1_kev: float,
 # 运行分析（线程 + 队列 + 流式思考轨迹）
 # --------------------------------------------------------------------------- #
 def _start_analysis(*, input_paths, sample_id, detector, quant_form, lod_basis,
-                    preloaded, notes) -> None:
+                    preloaded, notes, declared_layers=None) -> None:
     st.session_state["analysis_state"] = None
     st.session_state["analysis_error"] = None
     st.session_state["run_id"] = st.session_state.get("run_id", 0) + 1
@@ -387,12 +410,12 @@ def _start_analysis(*, input_paths, sample_id, detector, quant_form, lod_basis,
         _render_analysis_stream(
             input_paths=input_paths, sample_id=sample_id, detector=detector,
             quant_form=quant_form, lod_basis=lod_basis, preloaded=preloaded,
-            budget=budget,
+            budget=budget, declared_layers=declared_layers,
         )
 
 
 def _render_analysis_stream(*, input_paths, sample_id, detector, quant_form,
-                            lod_basis, preloaded, budget) -> None:
+                            lod_basis, preloaded, budget, declared_layers=None) -> None:
     """worker 线程跑 run_one，主线程按事件渲染思考轨迹。
 
     每次工具调用（调用+结果）用一个浅色背景框包裹，便于区分；emit_result 无
@@ -406,6 +429,7 @@ def _render_analysis_stream(*, input_paths, sample_id, detector, quant_form,
                 input_paths, sample_id=sample_id, detector=detector,
                 quant_form=quant_form, lod_basis=lod_basis,
                 preloaded_spectrum=preloaded, budget_tokens=budget,
+                declared_layers=declared_layers,
                 on_event=lambda kind, data: q.put(("event", kind, data)),
             )
             q.put(("done", state))

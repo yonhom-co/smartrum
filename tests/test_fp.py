@@ -127,3 +127,62 @@ def test_invert_initial_guess_accelerates():
     # 初值不影响最终回收精度
     comp = rec.layers[0].composition
     assert abs(comp["Fe"] - 0.7) < 0.02, comp
+
+
+# --------------------------------------------------------------------------- #
+# 多层 FP（阶段 10）：forward_model_multilayer + invert_multilayer
+# 单层等价保回归（FR-006）；双层回收守 SC-001/002。
+# --------------------------------------------------------------------------- #
+def test_forward_model_multilayer_single_layer_equivalence():
+    """多层函数对单层 bulk 等价 forward_model（保回归，FR-006）。"""
+    from smartrum.core.fp import forward_model_multilayer
+
+    inst = InstrumentParams(tube_kv=30.0)
+    lines = [(26, xraylib.KA1_LINE), (26, xraylib.KB1_LINE), (29, xraylib.KA1_LINE)]
+    struct = Structure(layers=[Layer(composition={"Fe": 0.7, "Cr": 0.2, "Ni": 0.1})])
+    ml = forward_model_multilayer(struct, inst, lines)
+    sl = forward_model(struct, inst, lines)
+    for k in lines:
+        assert abs(ml[k] - sl[k]) <= 1e-6 * max(sl[k], 1e-12), (k, ml[k], sl[k])
+
+
+def test_invert_multilayer_double_layer_recovers():
+    """合成双层（Cu 1μm 镀层 + Fe 基底）-> 多层反演 -> 厚度 ±20%、成分 ±0.05（SC-001）。"""
+    from smartrum.core.fp import forward_model_multilayer, invert_multilayer
+
+    inst = InstrumentParams(tube_kv=30.0)
+    lines = [(29, xraylib.KA1_LINE), (29, xraylib.KB1_LINE),
+             (26, xraylib.KA1_LINE), (26, xraylib.KB1_LINE)]
+    true_struct = Structure(layers=[
+        Layer(composition={"Cu": 1.0}, thickness_um=1.0),
+        Layer(composition={"Fe": 1.0}, thickness_um=0.0),
+    ])
+    measured = forward_model_multilayer(true_struct, inst, lines)
+    rec = invert_multilayer(measured, [["Cu"], ["Fe"]], inst)
+    top, sub = rec.layers
+    assert abs(top.thickness_um - 1.0) / 1.0 <= 0.20, top.thickness_um  # SC-001 厚度 ±20%
+    assert top.composition.get("Cu", 0) > 0.95  # 单元素层成分 ≈1
+    assert sub.composition.get("Fe", 0) > 0.95
+    assert sub.thickness_um == 0.0  # 基底半无限
+
+
+def test_invert_multilayer_double_layer_noise():
+    """双层 +5% 噪声 -> 厚度 ±30%、成分 ±0.08（SC-002）。"""
+    import numpy as np
+    from smartrum.core.fp import forward_model_multilayer, invert_multilayer
+
+    inst = InstrumentParams(tube_kv=30.0)
+    lines = [(29, xraylib.KA1_LINE), (29, xraylib.KB1_LINE),
+             (26, xraylib.KA1_LINE), (26, xraylib.KB1_LINE)]
+    true_struct = Structure(layers=[
+        Layer(composition={"Cu": 1.0}, thickness_um=1.0),
+        Layer(composition={"Fe": 1.0}, thickness_um=0.0),
+    ])
+    measured = forward_model_multilayer(true_struct, inst, lines)
+    rng = np.random.default_rng(7)
+    noisy = {k: max(v * (1 + rng.normal(0, 0.05)), 1e-9) for k, v in measured.items()}
+    rec = invert_multilayer(noisy, [["Cu"], ["Fe"]], inst)
+    top, sub = rec.layers
+    assert abs(top.thickness_um - 1.0) / 1.0 <= 0.30, top.thickness_um  # SC-002 厚度 ±30%
+    assert top.composition.get("Cu", 0) > 0.92
+    assert sub.composition.get("Fe", 0) > 0.92

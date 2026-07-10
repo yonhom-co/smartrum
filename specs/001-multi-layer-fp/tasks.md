@@ -22,7 +22,7 @@
 
 **Purpose**: 既有项目，确认多层 FP 无新依赖、分支就绪。
 
-- [ ] T001 [P] 核对 `pyproject.toml` 依赖（scipy.optimize.least_squares/quad、xraylib、pydantic v2 已有，多层无新依赖）；确认分支 `feat/multi-layer-fp` 已从 main 切、plan 全套已提交（c902fc1）
+- [x] T001 [P] 核对 `pyproject.toml` 依赖（scipy.optimize.least_squares/quad、xraylib、pydantic v2 已有，多层无新依赖）；确认分支 `feat/multi-layer-fp` 已从 main 切、plan 全套已提交（c902fc1）
 
 ---
 
@@ -32,11 +32,11 @@
 
 **⚠️ CRITICAL**: 无此阶段，US1/US2 无法实现。
 
-- [ ] T002 [P] 新增 `LayerSpec` 模型（`n_layers: int` 1-3 + `layer_elements: list[list[str]]` 顶->底 + 校验 `n_layers==len(layer_elements)`、元素并集⊆检出元素）在 `src/smartrum/models.py`
-- [ ] T003 [P] `SharedState` 增 `declared_layers: Optional[LayerSpec] = None` 在 `src/smartrum/agent/state.py`
-- [ ] T004 实现 `forward_model_multilayer(structure, instrument, lines)` -- Beer-Lambert 多层（每层 Sherman 积分 × 入射/出射衰减 exp，层间求和），复用 `primary_flux`/`production_crosssection`/`mass_attenuation`；单层等价既有 `forward_model`（保回归）在 `src/smartrum/core/fp.py`（research.md §1）
-- [ ] T005 实现 `invert_multilayer(measured, layer_elements, instrument, *, initial_guess, thickness_bounds=(0.01,50.0))` -- `least_squares` TRF 有界，每层 softmax 成分 + 顶层/中间层厚度（基底半无限不拟合），元素归属先验良态化；保留单层 `invert` 在 `src/smartrum/core/fp.py`（依赖 T004；research.md §2）
-- [ ] T006 `--layers` 参数解析为 `LayerSpec`（`"Au|Cu"` / `"Au,Pt|Cu,Fe"` 格式，元素符号大写规范化，未检出元素告警），写入 `state.declared_layers` 在 `src/smartrum/cli.py`（依赖 T002；contracts.md §2）
+- [x] T002 [P] 新增 `LayerSpec` 模型（`n_layers: int` 1-3 + `layer_elements: list[list[str]]` 顶->底 + 校验 `n_layers==len(layer_elements)`、元素并集⊆检出元素）在 `src/smartrum/models.py`
+- [x] T003 [P] `SharedState` 增 `declared_layers: Optional[LayerSpec] = None` 在 `src/smartrum/agent/state.py`
+- [x] T004 实现 `forward_model_multilayer(structure, instrument, lines)` -- Beer-Lambert 多层（每层 Sherman 积分 × 入射/出射衰减 exp，层间求和），复用 `primary_flux`/`production_crosssection`/`mass_attenuation`；单层等价既有 `forward_model`（保回归）在 `src/smartrum/core/fp.py`（research.md §1）
+- [x] T005 实现 `invert_multilayer(measured, layer_elements, instrument, *, initial_guess, thickness_bounds=(0.01,50.0))` -- `least_squares` TRF 有界，每层 softmax 成分 + 顶层/中间层厚度（基底半无限不拟合），元素归属先验良态化；保留单层 `invert` 在 `src/smartrum/core/fp.py`（依赖 T004；research.md §2）
+- [x] T006 `--layers` 参数解析为 `LayerSpec`（`"Au|Cu"` / `"Au,Pt|Cu,Fe"` 格式，元素符号大写规范化，未检出元素告警），写入 `state.declared_layers` 在 `src/smartrum/cli.py`（依赖 T002；contracts.md §2）
 
 **Checkpoint**: 多层 forward/invert 引擎 + LayerSpec + CLI 输入就绪；用户故事实现可开始。
 
@@ -49,14 +49,14 @@
 
 ### Tests for User Story 1（确定性，CI）
 
-- [ ] T007 [US1] 双层合成回收测试：`forward_model_multilayer`（Au 0.5μm + Cu 半无限）-> `invert_multilayer` -> 回收厚度（无噪±20%、+5%噪声±30%）+ 各层成分（无噪±0.05、+5%噪声±0.08）在 `tests/test_fp.py`（依赖 T004/T005；守 SC-001/002）
+- [x] T007 [US1] 双层合成回收测试：`forward_model_multilayer`（Au 0.5μm + Cu 半无限）-> `invert_multilayer` -> 回收厚度（无噪±20%、+5%噪声±30%）+ 各层成分（无噪±0.05、+5%噪声±0.08）在 `tests/test_fp.py`（依赖 T004/T005；守 SC-001/002）
 
 ### Implementation for User Story 1
 
-- [ ] T008 [US1] `FPInvertNode.exec` 扩展：读 `state.declared_layers`，`n_layers>1` 调 `invert_multilayer` 产 `Structure` 多层 + `QuantResult[]`（带 `layer_idx`）；失败/病态降级单层 `invert` -> tier_a，`NodeMeta.warnings` 留降级原因；SOP 不变（action tier_c/tier_a 不变）在 `src/smartrum/agent/flows/nodes.py`（依赖 T003/T005；contracts.md §5；守 FR-004/SC-004）
-- [ ] T009 [P] [US1] 报告多层字段：`context.build()` 增 `structure.layers[]`（各层成分+厚度+层数+降级状态）；`default.html.j2` 条件渲染层结构节（`n_layers==1` 不显示，保回归）在 `src/smartrum/report/context.py` + `src/smartrum/report/templates/default.html.j2`（依赖 T002；contracts.md §4；守 FR-003）
-- [ ] T010 [P] [US1] UI 双层输入：层数选 2 + 每层元素多选（从检出元素）-> `LayerSpec` -> `run_one(declared_layers=...)`；结果区按层呈现定量+厚度在 `src/smartrum/app/streamlit_app.py`（依赖 T002/T008；contracts.md §3）
-- [ ] T011 [US1] `FPInvertNode` 多层路由 + 降级测试：病态输入（元素归属与谱矛盾/厚度撞 Bounds/不收敛）-> 降级单层 + warning，不崩、出报告在 `tests/test_agent.py`（依赖 T008；守 SC-004，确定性无 LLM）
+- [x] T008 [US1] `FPInvertNode.exec` 扩展：读 `state.declared_layers`，`n_layers>1` 调 `invert_multilayer` 产 `Structure` 多层 + `QuantResult[]`（带 `layer_idx`）；失败/病态降级单层 `invert` -> tier_a，`NodeMeta.warnings` 留降级原因；SOP 不变（action tier_c/tier_a 不变）在 `src/smartrum/agent/flows/nodes.py`（依赖 T003/T005；contracts.md §5；守 FR-004/SC-004）
+- [x] T009 [P] [US1] 报告多层字段：`context.build()` 增 `structure.layers[]`（各层成分+厚度+层数+降级状态）；`default.html.j2` 条件渲染层结构节（`n_layers==1` 不显示，保回归）在 `src/smartrum/report/context.py` + `src/smartrum/report/templates/default.html.j2`（依赖 T002；contracts.md §4；守 FR-003）
+- [x] T010 [P] [US1] UI 双层输入：层数选 2 + 每层元素多选（从检出元素）-> `LayerSpec` -> `run_one(declared_layers=...)`；结果区按层呈现定量+厚度在 `src/smartrum/app/streamlit_app.py`（依赖 T002/T008；contracts.md §3）
+- [x] T011 [US1] `FPInvertNode` 多层路由 + 降级测试：病态输入（元素归属与谱矛盾/厚度撞 Bounds/不收敛）-> 降级单层 + warning，不崩、出报告在 `tests/test_agent.py`（依赖 T008；守 SC-004，确定性无 LLM）
 
 **Checkpoint**: 双层 MVP 端到端可用（CLI/UI/报告/降级/回归）。
 
@@ -91,7 +91,7 @@
 
 **Purpose**: 回归/集成/文档。
 
-- [ ] T015 [P] 单层回归测试：`declared_layers=None` 走原单层路径，`forward_model`/`invert` + 既有 `test_pipeline_sop_order_tabular`/`test_deterministic_run_stable_across_5_runs` 全绿、逐位一致在 `tests/test_fp.py` + `tests/test_agent.py`（守 SC-005/FR-006）
+- [x] T015 [P] 单层回归测试：`declared_layers=None` 走原单层路径，`forward_model`/`invert` + 既有 `test_pipeline_sop_order_tabular`/`test_deterministic_run_stable_across_5_runs` 全绿、逐位一致在 `tests/test_fp.py` + `tests/test_agent.py`（守 SC-005/FR-006）
 - [ ] T016 多层 e2e：合成多层样品 -> `smartrum analyze <synth> --layers "Au|Cu" --pdf` -> PDF 含层结构节、降级状态在 `tests/test_e2e.py`（依赖 T008/T009；用 `isolated_render_pdf` 子进程隔离）
 - [ ] T017 跑 `quickstart.md` 5 场景验证：`uv run pytest` 多层测试全绿 + 手测真实镀层定性（SC-003）+ UI 多层；核对 SC-001..006 在 `specs/001-multi-layer-fp/quickstart.md`
 - [ ] T018 [P] 文档更新：README 多层用法 + `演进路线-FP+AI.md` 阶段 10 多层 FP v1 进度在 `README.md` + `演进路线-FP+AI.md`

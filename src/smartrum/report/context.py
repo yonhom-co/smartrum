@@ -196,12 +196,35 @@ def build(report: AnalysisReport, *, created_at: str = "") -> dict[str, Any]:
         for p in report.artifact_peaks
     ]
 
+    # 多层结构（FPInvert 产出；仅多层时填充）
+    structure_ctx = None
+    if report.structure is not None and len(report.structure.layers) > 1:
+        ls = report.structure.layers
+        n = len(ls)
+        structure_ctx = {
+            "multilayer": True,
+            "n_layers": n,
+            "layers": [
+                {
+                    "idx": i,
+                    "label": "基底" if (i == n - 1 and lay.thickness_um <= 0) else f"层{i + 1}",
+                    "composition": [{"element": el, "concentration": _fmt_conc(frac)}
+                                    for el, frac in lay.composition.items() if frac > 0],
+                    "thickness_um": (_fmt_conc(lay.thickness_um) if lay.thickness_um > 0
+                                     else "基底(半无限)"),
+                    "is_substrate": (i == n - 1 and lay.thickness_um <= 0),
+                }
+                for i, lay in enumerate(ls)
+            ],
+        }
+    is_ml = structure_ctx is not None
+
     summary = {
         "n_elements": len(assignments),
         "n_quant": len(quant),
         "n_peaks": len(report.peaks),
         "n_artifacts": len(artifact_peaks),
-        "quant_sum": _fmt_conc(sum(q.concentration for q in report.quant)),
+        "quant_sum": "多层" if is_ml else _fmt_conc(sum(q.concentration for q in report.quant)),
         "tier": report.quant[0].tier.value if report.quant else "",
         "tier_label": _label(report.quant[0].tier) if report.quant else "",
     }
@@ -214,6 +237,7 @@ def build(report: AnalysisReport, *, created_at: str = "") -> dict[str, Any]:
         "quant": quant,
         "qc": qc,
         "artifact_peaks": artifact_peaks,
+        "structure": structure_ctx,
         "summary": summary,
         "interpretation": (report.interpretation.model_dump()
                            if report.interpretation else None),

@@ -21,7 +21,7 @@ from smartrum.agent.state import NodeMeta, SharedState
 from smartrum.agent.tools import make_tool_map
 from smartrum.core import elements as E
 from smartrum.core.baseline import estimate_baseline, net_spectrum
-from smartrum.core.fp import invert
+from smartrum.core.fp import invert, invert_multilayer
 from smartrum.core.peaks import detect_peaks
 from smartrum.core.plotting import render_spectrum
 from smartrum.core.qc import compute_qc
@@ -404,6 +404,38 @@ def _measured_from_state(state: SharedState) -> tuple[dict, list[int]]:
     return measured, list(dict.fromkeys(z_list))
 
 
+def _quant_from_bulk(struct: Structure) -> list[QuantResult]:
+    """单层 bulk -> QuantResult 列表（tier_c）。"""
+    comp = struct.layers[0].composition if struct.layers else {}
+    return [QuantResult(element=el, concentration=frac,
+                        form=ConcentrationForm.WT_PCT, tier=QuantTier.TIER_C,
+                        detected=True, note="FP 物理反演")
+            for el, frac in comp.items() if frac > 0]
+
+
+def _quant_from_multilayer(struct: Structure) -> list[QuantResult]:
+    """多层 -> 每层每元素一条 QuantResult（note 标层；基底厚度 0）。"""
+    out: list[QuantResult] = []
+    n = len(struct.layers)
+    for j, lay in enumerate(struct.layers):
+        label = "基底" if (j == n - 1 and lay.thickness_um <= 0) else f"层{j + 1}"
+        for el, frac in lay.composition.items():
+            if frac > 0:
+                out.append(QuantResult(element=el, concentration=frac,
+                                       form=ConcentrationForm.WT_PCT, tier=QuantTier.TIER_C,
+                                       detected=True, note=f"FP 多层反演·{label}"))
+    return out
+
+
+def _try_bulk_invert(measured, z_list, inst, initial_guess) -> Optional[Structure]:
+    """单层 bulk 反演；失败/空成分返回 None。"""
+    try:
+        struct = invert(measured, z_list, inst, initial_guess=initial_guess)
+        if not struct.layers or not struct.layers[0].composition:
+            return None
+        return struct
+    except Exception:
+        return None
 class FPInvertNode(Node):
     """FP 物理反演（Tier C）：peaks+assignments+仪器 → invert → quant(tier_c)+structure。
 
@@ -426,28 +458,46 @@ class FPInvertNode(Node):
                     "reason": "无可用归属/峰净计数"}
         inst = InstrumentParams(tube_kv=s.fp_tube_kv, anode=s.fp_anode,
                                 incidence_deg=s.fp_incidence_deg, takeoff_deg=s.fp_takeoff_deg)
-        try:
-            struct = invert(measured, z_list, inst, initial_guess=state.initial_guess)
-            comp = struct.layers[0].composition if struct.layers else {}
-            if not comp:
-                raise ValueError("invert 返回空成分")
-            state.quant = [
-                QuantResult(element=el, concentration=frac,
-                            form=ConcentrationForm.WT_PCT, tier=QuantTier.TIER_C,
-                            detected=True, note="FP 物理反演")
-                for el, frac in comp.items() if frac > 0
-            ]
-            state.structure = struct
-            return {"ok": True, "action": "tier_c", "degraded": False, "n": len(state.quant)}
-        except Exception as e:
-            return {"ok": True, "action": "tier_a", "degraded": True, "reason": f"FP 失败: {e}"}
+
+        dl = state.declared_layers
+        if dl is not None and dl.n_layers > 1 and len(dl.layer_elements) == dl.n_layers:
+            # 多层 FP（Beer-Lambert）；失败降级单层 bulk
+            try:
+                struct = invert_multilayer(measured, dl.layer_elements, inst,
+                                           initial_guess=state.initial_guess)
+                if not struct.layers or not struct.layers[0].composition:
+                    raise ValueError("invert_multilayer 返回空成分")
+                state.quant = _quant_from_multilayer(struct)
+                state.structure = struct
+                return {"ok": True, "action": "tier_c", "degraded": False,
+                        "n": len(state.quant), "multilayer": True}
+            except Exception as e:
+                struct = _try_bulk_invert(measured, z_list, inst, state.initial_guess)
+                if struct is None:
+                    return {"ok": True, "action": "tier_a", "degraded": True,
+                            "reason": f"FP 失败(多层+单层): {e}"}
+                state.quant = _quant_from_bulk(struct)
+                state.structure = struct
+                return {"ok": True, "action": "tier_c", "degraded": True,
+                        "n": len(state.quant), "reason": f"多层降级单层: {e}",
+                        "warnings": [f"多层 FP 失败，降级单层: {e}"]}
+
+        # 单层 bulk 反演（现状）
+        struct = _try_bulk_invert(measured, z_list, inst, state.initial_guess)
+        if struct is None:
+            return {"ok": True, "action": "tier_a", "degraded": True, "reason": "FP 失败: 单层反演异常"}
+        state.quant = _quant_from_bulk(struct)
+        state.structure = struct
+        return {"ok": True, "action": "tier_c", "degraded": False, "n": len(state.quant)}
 
     def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
         state: SharedState = prep_res
         action = exec_res.get("action", "tier_a")
-        warnings: list[str] = []
+        warnings: list[str] = list(exec_res.get("warnings", []))
         if action == "tier_a" and exec_res.get("degraded"):
             warnings.append(f"FP 降级 Tier A：{exec_res.get('reason', '未知')}")
+        elif exec_res.get("degraded") and exec_res.get("reason"):
+            warnings.append(exec_res["reason"])
         state.add_meta(NodeMeta(name="FPInvert", ok=True, action=action, warnings=warnings))
         return action
 
@@ -582,6 +632,7 @@ class ReportNode(Node):
             artifact_peaks=state.artifact_peaks,
             plot_path=state.plot_path,
             interpretation=state.interpretation,
+            structure=state.structure,
         )
         state.report = report
         # 落盘 state.json（断点续跑 / 评测回放）
@@ -716,4 +767,3 @@ __all__ = [
     "RenderNode",
     "ReportNode",
 ]
-

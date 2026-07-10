@@ -42,14 +42,34 @@ def _print(state) -> None:
         print("\n⚠ 报告未生成（前置可能缺失）")
 
 
+def _parse_layers(spec: str):
+    """解析 --layers "Au|Cu" / "Au,Pt|Cu,Fe" -> LayerSpec（顶->底）。"""
+    from smartrum.models import LayerSpec
+
+    parts = [p.strip() for p in spec.split("|") if p.strip()]
+    if not parts:
+        return None
+    layer_elements = []
+    for p in parts:
+        els = [e.strip().capitalize() for e in p.split(",") if e.strip()]
+        layer_elements.append(els)
+    return LayerSpec(n_layers=len(layer_elements), layer_elements=layer_elements)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv:
         print("用法: python -m smartrum.agent.cli <光谱数据.xlsx|csv> "
-              "[--print] [--state] [--pdf [--template default|custom]]")
+              "[--print] [--state] [--pdf [--template default|custom]] "
+              '[--layers "Au|Cu"]')
         return 2
     path = argv[0]
-    state = run_one([path])
+    declared_layers = None
+    if "--layers" in argv:
+        i = argv.index("--layers")
+        if i + 1 < len(argv):
+            declared_layers = _parse_layers(argv[i + 1])
+    state = run_one([path], declared_layers=declared_layers)
     if "--print" in argv or "--state" in argv or "--pdf" in argv or len(argv) == 1:
         _print(state)
     if "--state" in argv:

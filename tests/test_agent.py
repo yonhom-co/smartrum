@@ -571,6 +571,112 @@ def test_fpinvert_tier_c_no_peaks_falls_back(fp_env):
 
 
 # --------------------------------------------------------------------------- #
+# 多层 FP（阶段 10）：FPInvertNode 多层路由 + 降级（T011）+ 单层路由回归（T015）
+# --------------------------------------------------------------------------- #
+def _state_with_cu_fe_multilayer():
+    """合成双层 state：Cu 1μm 镀层 + Fe 基底，net_counts 来自 forward_model_multilayer。"""
+    import xraylib
+    from smartrum.core.fp import forward_model_multilayer
+    from smartrum.agent.state import SharedState
+    from smartrum.models import (
+        Confidence, ElementAssignment, InstrumentParams, Layer, Peak, Spectrum, Structure,
+    )
+
+    inst = InstrumentParams(tube_kv=30.0)
+    line_specs = [(29, xraylib.KA1_LINE, "Ka1", 8.047),
+                  (29, xraylib.KB1_LINE, "Kb1", 8.905),
+                  (26, xraylib.KA1_LINE, "Ka1", 6.404),
+                  (26, xraylib.KB1_LINE, "Kb1", 7.058)]
+    lines = [(z, macro) for z, macro, _, _ in line_specs]
+    true_struct = Structure(layers=[
+        Layer(composition={"Cu": 1.0}, thickness_um=1.0),
+        Layer(composition={"Fe": 1.0}, thickness_um=0.0),
+    ])
+    fwd = forward_model_multilayer(true_struct, inst, lines)
+    state = SharedState(sample_id="mlfp")
+    state.spectrum = Spectrum(sample_id="mlfp", energy_kev=[0.0, 1.0, 2.0], counts=[1.0, 1.0, 1.0])
+    for i, (z, macro, line, kev) in enumerate(line_specs):
+        nc = fwd[(z, macro)]
+        el = xraylib.AtomicNumberToSymbol(z)
+        state.peaks.append(Peak(index=i, center_kev=kev, height=nc, fwhm_kev=0.15,
+                                area=nc * 0.15, net_counts=nc, snr=100.0, local_noise_std=1.0))
+        state.assignments.append(ElementAssignment(peak_idx=i, element=el, line=line,
+                                                   theoretical_kev=kev,
+                                                   confidence=Confidence.TENTATIVE,
+                                                   consistency_ok=True, note=""))
+    return state
+
+
+def test_fpinvert_multilayer_recovers(fp_env):
+    """多层 FP：declared_layers Cu|Fe -> 多层反演，恢复 Cu 镀层厚度 + 各层成分（守 SC-001）。"""
+    from smartrum.agent.flows.nodes import FPInvertNode
+    from smartrum.models import LayerSpec
+
+    state = _state_with_cu_fe_multilayer()
+    state.declared_layers = LayerSpec(n_layers=2, layer_elements=[["Cu"], ["Fe"]])
+    shared = state.to_shared_dict()
+    nd = FPInvertNode()
+    exec_res = nd.exec(state)
+    nd.post(shared, nd.prep(shared), exec_res)
+    assert exec_res["action"] == "tier_c"
+    assert exec_res.get("multilayer") is True
+    assert not exec_res["degraded"]
+    assert len(state.structure.layers) == 2
+    top, sub = state.structure.layers
+    assert abs(top.thickness_um - 1.0) / 1.0 <= 0.20, top.thickness_um
+    assert top.composition.get("Cu", 0) > 0.95
+    assert sub.composition.get("Fe", 0) > 0.95
+    notes = [q.note for q in state.quant]
+    assert any("层1" in n for n in notes) and any("基底" in n for n in notes)
+
+
+def test_fpinvert_multilayer_no_peaks_degrades(fp_env):
+    """多层声明但无峰/归属 -> 降级 tier_a（SC-004，不崩）。"""
+    from smartrum.agent.flows.nodes import FPInvertNode
+    from smartrum.agent.state import SharedState
+    from smartrum.models import LayerSpec
+
+    state = SharedState(sample_id="empty")  # 无 peaks/assignments
+    state.declared_layers = LayerSpec(n_layers=2, layer_elements=[["Cu"], ["Fe"]])
+    exec_res = FPInvertNode().exec(state)
+    assert exec_res["action"] == "tier_a"
+    assert exec_res["degraded"]
+
+
+def test_fpinvert_multilayer_invalid_element_degrades_to_single(fp_env):
+    """多层声明含非法元素 -> 多层反演抛异常 -> 降级单层 bulk（SC-004，warning 留痕）。"""
+    from smartrum.agent.flows.nodes import FPInvertNode
+    from smartrum.models import LayerSpec
+
+    state = _state_with_cu_fe_multilayer()
+    state.declared_layers = LayerSpec(n_layers=2, layer_elements=[["Xx"], ["Fe"]])
+    shared = state.to_shared_dict()
+    nd = FPInvertNode()
+    exec_res = nd.exec(state)
+    nd.post(shared, nd.prep(shared), exec_res)
+    assert exec_res["action"] in ("tier_c", "tier_a")
+    assert exec_res["degraded"]
+    m = state.meta[-1]
+    assert m.name == "FPInvert" and any("降级" in w for w in m.warnings)
+
+
+def test_fpinvert_no_declared_layers_uses_single_path(fp_env):
+    """T015 单层回归：declared_layers=None -> 单层 bulk 反演（非多层），结构 1 层（FR-006）。"""
+    from smartrum.agent.flows.nodes import FPInvertNode
+
+    state = _state_with_fe_cr_ni_peaks()
+    assert state.declared_layers is None  # 默认 None
+    shared = state.to_shared_dict()
+    nd = FPInvertNode()
+    exec_res = nd.exec(state)
+    nd.post(shared, nd.prep(shared), exec_res)
+    assert exec_res["action"] == "tier_c"
+    assert not exec_res.get("multilayer", False)
+    assert len(state.structure.layers) == 1  # 单层 bulk
+    assert state.structure.layers[0].thickness_um == 0.0
+
+
+# --------------------------------------------------------------------------- #
 # AnomalyDetectorNode（阶段 9 异常检测）
 # --------------------------------------------------------------------------- #
 def test_anomaly_tier_a_skips(det, synth_state):

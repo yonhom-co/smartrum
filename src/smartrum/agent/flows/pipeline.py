@@ -26,7 +26,7 @@ from smartrum.agent.flows.nodes import (
 )
 from smartrum.agent.react import ReactCtx, set_react_ctx
 from smartrum.agent.state import SharedState
-from smartrum.models import Spectrum
+from smartrum.models import LayerSpec, Spectrum
 
 
 def build_flow() -> Flow:
@@ -78,6 +78,7 @@ def run_one(
     preloaded_spectrum: Optional[Spectrum] = None,
     on_event: Optional[Callable[[str, dict], None]] = None,
     budget_tokens: Optional[int] = None,
+    declared_layers: Optional[LayerSpec] = None,
 ) -> SharedState:
     """跑单个样品分析，返回 SharedState。
 
@@ -95,6 +96,7 @@ def run_one(
         quant_form=quant_form,
         lod_basis=lod_basis,
         preloaded_spectrum=preloaded_spectrum,
+        declared_layers=declared_layers,
     )
     shared = state.to_shared_dict()
     flow = build_flow()

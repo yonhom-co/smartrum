@@ -54,7 +54,7 @@ def _eval(args: list[str]) -> int:
 _USAGE = """smartrum — XRF 光谱分析 Agent
 
 用法:
-  smartrum analyze <光谱数据.xlsx|csv|png> [--print] [--state] [--pdf [--template default|custom]]
+  smartrum analyze <光谱数据.xlsx|csv|png> [--print] [--state] [--pdf [--template default|custom]] [--layers "Au|Cu"]
   smartrum serve [-- <streamlit 参数>]
   smartrum eval [--n 5] [--input PATH] [--out OUT.json]
 """

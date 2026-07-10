@@ -136,6 +136,25 @@
   {% endif %}
 </section>
 
+{# ── 层结构（多层 FP 反演）── #}
+{% if structure and structure.multilayer %}
+<section class="section">
+  <h2>层结构（多层 FP 反演）</h2>
+  <p class="muted">共 {{ structure.n_layers }} 层（顶 -> 底）；各层成分 + 镀层/中间层厚度，基底半无限。</p>
+  {% for lay in structure.layers %}
+  <h3>{{ lay.label }}{% if lay.is_substrate %}（半无限）{% endif %}</h3>
+  <table>
+    <thead><tr><th>元素</th><th class="num">层内质量分数</th>{% if not lay.is_substrate %}<th class="num">厚度 μm</th>{% endif %}</tr></thead>
+    <tbody>
+    {% for c in lay.composition %}
+      <tr><td>{{ c.element }}</td><td class="num">{{ c.concentration }}</td>{% if not lay.is_substrate %}<td class="num">{{ lay.thickness_um }}</td>{% endif %}</tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endfor %}
+</section>
+{% endif %}
+
 {# ── 质控信息 ── #}
 <section class="section">
   <h2>质控信息</h2>
