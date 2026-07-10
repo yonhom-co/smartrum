@@ -102,7 +102,12 @@ def render_spectrum(
     ax.set_ylabel(f"Counts ({spectrum.unit})")
     ax.set_title(title or f"光谱图 — {spectrum.sample_id}")
     ax.set_xlim(float(e[0]), float(e[-1]))
-    ax.set_yscale("log")
+    # 纵坐标：线性、从 0 起、每格 10000（PDF 可读性）
+    _cmax = float(c.max())
+    _top = max(10000.0, float(np.ceil(_cmax * 1.02 / 10000.0)) * 10000.0)
+    ax.set_ylim(0, _top)
+    ax.set_yticks(np.arange(0, _top + 1, 10000))
+    ax.ticklabel_format(style="plain", axis="y")
     ax.legend(loc="upper right", fontsize=7, framealpha=0.9)
     ax.grid(True, which="both", ls=":", alpha=0.3)
     fig.tight_layout()
