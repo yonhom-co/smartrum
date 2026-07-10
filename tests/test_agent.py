@@ -391,24 +391,27 @@ def synth_state():
     return state
 
 
-# 合成 emit 数据（peak_kev 对应合成峰）-- 仅作 _parse_assignments 的输入，不触发 LLM
-_LLM_EMIT = [
-    {"peak_kev": 3.69, "element": "Ca", "line": "Ka1", "theoretical_kev": 3.692,
-     "confidence": "confirmed", "consistency_ok": True, "note": ""},
-    {"peak_kev": 6.40, "element": "Fe", "line": "Ka1", "theoretical_kev": 6.404,
-     "confidence": "confirmed", "consistency_ok": True, "note": ""},
-    {"peak_kev": 8.64, "element": "Zn", "line": "Ka1", "theoretical_kev": 8.638,
-     "confidence": "tentative", "consistency_ok": True, "note": ""},
-]
+def test_assign_node_deterministic_authoritative(det, synth_state):
+    """宪法 v2.1 原则 I：归属始终由 E.assign_elements() 确定性给出（含 U#3 假峰剔除），
+    LLM 不参与归属。无 key 时 initial_guess=None、degraded=False（非降级）。"""
+    from smartrum.agent.flows.nodes import AssignNode
+    from smartrum.core import elements as E
 
+    an = AssignNode()
+    exec_res = an.exec(synth_state)
 
-def test_parse_assignments_maps_peak_kev_to_nearest(synth_state):
-    """遗留#1：_parse_assignments 按 peak_kev 最近匹配 Peak.index（不再全置 0）。"""
-    from smartrum.agent.flows.nodes import _parse_assignments
-
-    asgn = _parse_assignments(_LLM_EMIT, synth_state.peaks)
-    assert [a.peak_idx for a in asgn] == [0, 1, 2], "peak_kev 应映射到最近峰 index"
-    assert [a.element for a in asgn] == ["Ca", "Fe", "Zn"]
+    asgn, arts, off = E.assign_elements(
+        synth_state.peaks,
+        energy_uncalibrated=synth_state.spectrum.energy_uncalibrated,
+    )
+    assert [a.peak_idx for a in synth_state.assignments] == [a.peak_idx for a in asgn]
+    assert [a.element for a in synth_state.assignments] == [a.element for a in asgn]
+    assert synth_state.energy_offset == off
+    assert len(synth_state.artifact_peaks) == len(arts)
+    # 无 key：不调 LLM，归属即确定性终态
+    assert synth_state.initial_guess is None
+    assert exec_res["degraded"] is False
+    assert exec_res["n_turns"] == 0
 
 
 # --------------------------------------------------------------------------- #
@@ -432,7 +435,7 @@ def test_interpret_node_no_key_skips(det, xlsx_path):
     reason="需 SMARTRUM_RUN_LLM_TESTS=1 才跑真实 LLM（非确定性，默认跳过）",
 )
 def test_llm_path_produces_report(xlsx_path):
-    """验收（需真实 LLM）：有 key 时 AssignNode 走 ReAct，产出完整报告 + n_turns 入 meta。"""
+    """验收（需真实 LLM，tier_c）：AssignNode 走 ReAct 产 initial_guess（归属已确定性）；FP 跑通、报告齐全。"""
     from smartrum.agent.flows.pipeline import run_one
 
     if not get_settings().llm_api_key:
@@ -581,4 +584,3 @@ def test_anomaly_tier_a_skips(det, synth_state):
     assert synth_state.anomaly is None
     m = synth_state.meta[-1]
     assert m.name == "Anomaly" and m.warnings == []
-

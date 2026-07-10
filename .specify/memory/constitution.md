@@ -1,8 +1,8 @@
 <!--
 Sync Impact Report
-- Version change: 1.1.0 -> 2.0.0（MAJOR）
-- Bump rationale: 原则 IV 重定义--LLM 测试策略由 "MUST mock" 反转为 "MUST NOT mock"，向后不兼容（既有 fake_react mock 测试不再合规）。
-- Modified principles: IV（重命名 + 反转 LLM 测试策略：mock -> 不 mock；补充"运行时不可用直接降级、不以 mock 顶替"）
+- Version change: 2.0.0 -> 2.1.0（MINOR）
+- Bump rationale: 原则 I 归属条款改为"始终确定性"（反映已落地的 AssignNode 重构）+ 原则 II 新增 SOP tier_c 合法变体条款。
+- Modified principles: I（归属始终由 E.assign_elements() 确定性给出；LLM 仅 initial_guess，不产归属）、II（SOP 双变体：tier_a 含 Quant / tier_c 跳 Quant）
 - Added sections: 无
 - Removed sections: 无
 - Templates requiring updates:
@@ -10,7 +10,7 @@ Sync Impact Report
   - .specify/templates/spec-template.md - ✅ 无需改动（通用，无宪法专属必填节）
   - .specify/templates/tasks-template.md - ✅ 无需改动（通用任务分类）
   - .specify/templates/commands/ - ⚠ 目录不存在，跳过
-- Follow-up TODOs: 既有 tests/test_agent.py 中 fake_react mock 测试（如 test_assign_node_llm_path_mocked 等）与新原则冲突，需移除或改为真实 LLM 门禁测试（代码合规跟进项，非宪法本身）。
+- Follow-up TODOs: 无（fake_react mock 测试已于 v2.0.0 移除；v2.1.0 的 AssignNode 重构已配套 test_assign_node_deterministic_authoritative）。
 -->
 
 # smartrum Constitution
@@ -34,7 +34,8 @@ Sync Impact Report
 - 领域计算 MUST 实现在 `core/`，不得在 `agent/` 节点内重写物理逻辑；节点仅负责编排与决策。
 - FP 物理引擎（`core/fp.py`）的 forward_model 与 invert MUST 由合成结构回收测试守卫（`tests/test_fp.py::test_invert_recovers_composition` 等），反演误差 ≤ ±0.02（无噪）/ ±0.05（+5% 噪声）。
 - xraylib 装失败时 MUST 退化为静态 `lines.json`，不得阻塞内核。
-- LLM 角色限定为：FP 反演初值加速（`initial_guess`）、解读（Interpret）、异常提示（Anomaly）、图像标定辅助（ImageCalib）；MUST NOT 替代确定性归属/定量的最终结论--反演结果由 `invert()` 的 least_squares + 物理约束（softmax 归一、非负、和为 1）给出，LLM 初值不收敛时由优化器自行求解；归属 LLM 路径 MUST 经 `query_lines`（xraylib）工具约束，失败退 `E.assign_elements()`。
+- LLM 角色限定为：FP 反演初值加速（`initial_guess`）、解读（Interpret）、异常提示（Anomaly）、图像标定辅助（ImageCalib）；MUST NOT 产出或修改归属结论。
+- 归属始终由 `E.assign_elements()` 确定性给出（U#3 假峰剔除 `_strip_artifacts` + 全局 offset 校准 + Kα/Kβ 自洽 `_check_consistency`）；LLM 仅在 tier_c/auto + 有 key 时提供 `initial_guess` 供 `invert()` 加速收敛，反演结果由 least_squares + 物理约束（softmax 归一、非负、和为 1）给出，LLM 初值不收敛时由优化器自行求解。
 
 **Rationale**: 检测数据与结论的准确性是项目最高优先级（见「首要优先级」）；数值正确性 MUST 可独立验证，LLM 只在已验证正确的基础上锦上添花，MUST NOT 依赖其概率性输出下结论。
 
@@ -43,7 +44,7 @@ Sync Impact Report
 Agent 编排基于 PocketFlow DAG（`agent/flows/pipeline.py::build_flow`）+ 节点内 ReAct 工具循环（`agent/react.py::run_react`）。系统演化 MUST 通过新增/调整 DAG 节点实现，MUST NOT 引入自进化 harness，MUST NOT 让 LLM 运行时改写编排拓扑。
 
 - 每个节点 MUST 遵循 prep/exec/post 三段式（继承 `pocketflow.Node`），`post` 追加 `NodeMeta(name, ok, action, warnings)` 并返回 action 串用于条件路由。
-- DAG 节点顺序即 SOP，MUST 不可被 LLM 改动；`eval.py::_SOP` 列表与 `build_flow` 必须一致，每次 eval 断言 `names == _SOP`。
+- DAG 节点顺序即 SOP，MUST 不可被 LLM 改动；SOP 有两个合法变体：tier_a（含 Quant）与 tier_c（FP 成功直跳 QC、跳过 Quant），`eval.py` 断言运行轨迹匹配 `_SOP_FULL` 或 `_SOP_FP` 其一。
 - 新增节点流程：`nodes.py` 加类 -> `pipeline.py` 用 `>>`/`- "action" >>` 接线 -> 同步更新 `eval.py::_SOP` -> 决策节点在 `prompts.py` 加 prompt。
 - 禁止：自进化/元编程式 harness、LLM 运行时改 DAG、绕过节点直接串联 core 函数做编排。
 
@@ -111,4 +112,4 @@ LLM 成本是显式、可观测、可中止的系统约束，跨节点共享一�
 - 路线图见 `开发计划.md`，需求见 `prd.md`，报告模板字段白名单见 `src/smartrum/report/README.md`；运行期开发指引以本宪法 + 上述文档为准。
 - 合规由代码强制：`eval.py` 断言 SOP 完整性，`test_agent.py`/`test_fp.py` 守护不变量；新增/移除原则 MUST 同步增删对应回归测试。
 
-**Version**: 2.0.0 | **Ratified**: 2026-07-10 | **Last Amended**: 2026-07-10
+**Version**: 2.1.0 | **Ratified**: 2026-07-10 | **Last Amended**: 2026-07-10

@@ -221,56 +221,44 @@ class AssignNode(Node):
     def exec(self, state: SharedState) -> dict:
         from smartrum.agent.state import get_settings as _gs
         s = _gs()
-        # tier_a 模式：FP 未启用，LLM 的 initial_guess 无下游消费者 → 直接确定性归属，
-        # 省 ~380k token/次且归属更稳（LLM 在 tier_a 无增量价值）。
-        # 仅 tier_c/auto（FP 模式）才调 LLM 给 initial_guess 加速反演。
-        if not s.llm_api_key or s.quant_tier == "tier_a":
-            asgn, arts, off = E.assign_elements(
-                state.peaks, energy_uncalibrated=state.spectrum.energy_uncalibrated
-            )
-            state.assignments = asgn
-            state.artifact_peaks = arts
-            state.energy_offset = off
-            reason = ("无 API key，用确定性归属" if not s.llm_api_key
-                      else "tier_a 模式：FP 未启用，确定性归属（省 LLM token）")
-            return {"ok": True, "degraded": True, "n_assigned": sum(1 for a in asgn if a.element),
-                    "tokens": (0, 0), "reason": reason}
-
-        tm = make_tool_map(state)
-        # max_turns=16：pro 实测 ~8 turns 收口，给 2x 余量防非确定性降级。
-        outcome = run_react(ASSIGN_PROMPT, tm, max_turns=16)
-        result = outcome.result
-        n_turns = outcome.n_turns
-        # 把 LLM 结论写回 state
-        if not outcome.degraded:
-            try:
-                state.energy_offset = float(result.get("energy_offset", state.energy_offset))
-                asgn = _parse_assignments(result.get("assignments", []), state.peaks)
-                if not asgn:
-                    raise ValueError("LLM 未产出任何归属")
-                state.assignments = asgn
-                # 阶段 8：LLM 给 FP 的初值（据峰高估的粗质量分数）
-                ig = result.get("initial_guess")
-                if isinstance(ig, dict):
-                    state.initial_guess = {str(k): float(v)
-                                           for k, v in ig.items() if v}
-                # 剔除未归属峰无 artifact（保留所有峰占位）
-                state.artifact_peaks = []  # LLM 路径暂不区分 artifact
-                return {"ok": True, "n_assigned": sum(1 for a in asgn if a.element),
-                        "n_turns": n_turns, "degraded": False,
-                        "tokens": (outcome.tokens_in, outcome.tokens_out)}
-            except Exception as e:
-                outcome.warnings.append(f"LLM 结论解析失败: {e}，回退确定性")
-        # 降级：确定性归属
+        # 确定性归属始终权威（宪法 v2.1 原则 I）：U#3 假峰剔除 + 全局 offset 校准 + Kα/Kβ 自洽。
+        # LLM 不做归属，避免概率性输出定结论 + 恢复 LLM 路径曾丢的假峰剔除。
         asgn, arts, off = E.assign_elements(
             state.peaks, energy_uncalibrated=state.spectrum.energy_uncalibrated
         )
         state.assignments = asgn
         state.artifact_peaks = arts
         state.energy_offset = off
-        return {"ok": True, "degraded": True, "n_assigned": sum(1 for a in asgn if a.element),
-                "n_turns": n_turns, "tokens": (outcome.tokens_in, outcome.tokens_out),
-                "reason": "LLM 降级，用确定性归属", "warnings": outcome.warnings}
+
+        warnings: list[str] = []
+        n_turns = 0
+        tokens = (0, 0)
+        degraded = False
+
+        # LLM 仅提供 FP 反演初值（initial_guess）；仅 tier_c/auto + 有 key 时有消费者。
+        # tier_a / 无 key：无需 initial_guess（FP 不跑），确定性归属即终态，非降级。
+        if s.llm_api_key and s.quant_tier in ("tier_c", "auto"):
+            tm = make_tool_map(state)
+            outcome = run_react(ASSIGN_PROMPT, tm, max_turns=8)  # 收窄：只估 initial_guess
+            n_turns = outcome.n_turns
+            tokens = (outcome.tokens_in, outcome.tokens_out)
+            if outcome.degraded:
+                degraded = True
+                warnings.extend(outcome.warnings)
+                warnings.append("LLM 初值失败，FP 将用等权初值")
+            else:
+                ig = outcome.result.get("initial_guess") if isinstance(outcome.result, dict) else None
+                if isinstance(ig, dict) and ig:
+                    state.initial_guess = {str(k): float(v) for k, v in ig.items() if v}
+                else:
+                    degraded = True
+                    warnings.append("LLM 未产出 initial_guess，FP 将用等权初值")
+
+        return {
+            "ok": True, "degraded": degraded,
+            "n_assigned": sum(1 for a in asgn if a.element),
+            "n_turns": n_turns, "tokens": tokens, "warnings": warnings,
+        }
 
     def post(self, shared: dict, prep_res: SharedState, exec_res: dict) -> str:
         state: SharedState = prep_res
@@ -288,37 +276,6 @@ class AssignNode(Node):
             warnings=warnings,
         ))
         return "default"
-
-
-def _parse_assignments(items: list[dict], peaks: list[Peak]) -> list[ElementAssignment]:
-    """把 LLM emit 的归属列表转为 ElementAssignment。
-
-    LLM 不直接给 peak_idx（它给 peak_kev），按 peak_kev 最近匹配 Peak.index，
-    使下游 QuantNode 能取到正确峰的 net_counts（否则全映射到 peaks[0] 致定量错乱）。
-    """
-    pk_sorted = sorted(peaks, key=lambda p: p.center_kev)
-
-    def _nearest_idx(kev: float) -> int:
-        if not pk_sorted:
-            return 0
-        best = min(pk_sorted, key=lambda p: abs(p.center_kev - kev))
-        return best.index
-
-    out = []
-    for it in items:
-        peak_kev = float(it.get("peak_kev") or it.get("theoretical_kev") or 0.0)
-        theoretical = float(it.get("theoretical_kev") or 0.0)
-        out.append(ElementAssignment(
-            peak_idx=_nearest_idx(peak_kev),
-            element=it.get("element", ""),
-            line=it.get("line", ""),
-            theoretical_kev=theoretical,
-            delta_kev=round(peak_kev - theoretical, 4),
-            confidence=Confidence(it.get("confidence", "tentative")),
-            consistency_ok=bool(it.get("consistency_ok", True)),
-            note=it.get("note", ""),
-        ))
-    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -759,3 +716,4 @@ __all__ = [
     "RenderNode",
     "ReportNode",
 ]
+

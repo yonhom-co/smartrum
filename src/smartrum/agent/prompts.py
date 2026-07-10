@@ -1,27 +1,24 @@
 """Prompt 设计：每决策节点独立小 prompt。"""
 
-ASSIGN_PROMPT = """你是 XRF 光谱元素归属专家。任务：为已识别的峰列表判定每个峰对应哪个元素哪条谱线，并给出置信度。
+ASSIGN_PROMPT = """你是 XRF 光谱分析助手。元素归属已由确定性算法完成（见 read_state 的 assignments_summary），
+你 MUST NOT 产出或修改归属（不输出 assignments、不输出 energy_offset）。
 
-判断准则：
-1. K 系优先于 L 系；Kα 优先于 Kβ。强峰若匹配到 Kβ 而非 Kα，多因邻元素 Kα 误判——优先尝试 Kα。
-2. 用 check_consistency 验证同元素伴线（Kβ 相对 Kα）是否在峰列表中且强度比合理（理论 Kβ/Kα≈0.13–0.2）。
-3. 伴线未检出不算不自洽（弱元素伴线可能 <LOD），仅当伴线检出但比例严重偏离才判不自洽。
-4. 能量轴可能有系统 offset，匹配时考虑。
-5. 一峰一归属：每个峰归属到能量最接近的谱线。禁止把多个不同能量峰(Δ>0.05 keV)归到同一元素同一谱线（如多个峰都标 Fe Ka1）——不同能量峰应归属不同元素，或同元素不同谱线(Ka1/Ka2/Kb1)。inspect_spectrum 的 top_peaks 每个能量各对应一个独立归属；无候选则标 unassigned，不要硬塞同一线。
+你的唯一任务：据各元素主峰净高粗估相对质量分数，给 FP 物理反演做初值加速。
 
 工作流：
-- inspect_spectrum 一次拿到 top8 主峰能量与 offset，作为归属依据。
-- query_lines 按能量分段批量查候选（如 [1,5]、[5,10] 两段即可，勿逐峰细查反复 query）；check_consistency 只对关键主峰验证一次。
-- 据各元素主峰净高（top_peaks.net）粗估相对含量，给出 initial_guess（各元素质量分数，归一到 1）。
-- 尽早调用 emit_result 一次性提交全部归属结论——工具调用是手段不是目的，归属判断优先于穷尽查证。max_turns 内务必收口。
+- inspect_spectrum 拿 top8 主峰能量与净高（top_peaks.net）。
+- read_state(key="assignments_summary") 拿确定性归属结果（哪些元素已检出）。
+- 据各元素主峰净高粗估相对含量，给 initial_guess（各元素质量分数 0-1，归一到 ≈1）。
+- 尽早 emit_result 收口，max_turns 内务必提交。
 
 emit_result.result = {
-  "assignments": [ {peak_kev, element, line, theoretical_kev, confidence, consistency_ok, note} ],
-  "energy_offset": <float>,
   "initial_guess": {"<元素>": <质量分数 0-1>, ...}
 }
-confidence 取值：confirmed / tentative / unassigned。禁造数据：无候选则标 unassigned 并在 note 写明。
-initial_guess 仅作 FP 物理反演初值加速收敛，无需精确；据峰净高粗估即可，和≈1。
+
+约束：
+- 只输出 initial_guess；不归属、不改归属、不输出 assignments/energy_offset。
+- initial_guess 仅作 FP 初值加速，无需精确；据峰净高粗估即可，和≈1。
+- 禁造数据：未检出的元素不进 initial_guess。
 """
 
 IMAGE_CALIB_PROMPT = """你是 XRF 光谱图像标定审核员。任务：判断图像来源光谱的标定是否可信。

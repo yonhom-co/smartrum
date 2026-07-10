@@ -19,7 +19,12 @@ from smartrum.agent.flows.pipeline import run_one
 from smartrum.agent.state import get_settings
 from smartrum.config import estimate_cost_yuan
 
-_SOP = ["Load", "ImageCalib", "Baseline", "DetectPeaks", "Assign", "Anomaly", "FPInvert", "Quant", "QC", "Render", "Interpret", "Report"]
+# SOP 有两个合法变体：tier_a（FP 未跑 -> 经验 Quant）与 tier_c（FP 成功直跳 QC，跳过 Quant）。
+_SOP_FULL = ["Load", "ImageCalib", "Baseline", "DetectPeaks", "Assign", "Anomaly",
+             "FPInvert", "Quant", "QC", "Render", "Interpret", "Report"]
+_SOP_FP = ["Load", "ImageCalib", "Baseline", "DetectPeaks", "Assign", "Anomaly",
+           "FPInvert", "QC", "Render", "Interpret", "Report"]
+_VALID_SOPS = (_SOP_FULL, _SOP_FP)
 
 
 def _report_complete(report) -> bool:
@@ -41,7 +46,7 @@ def _summarize_run(state) -> dict[str, Any]:
     names = [m.name for m in state.meta]
     return {
         "sample_id": state.sample_id,
-        "sop_complete": names == _SOP,
+        "sop_complete": names in _VALID_SOPS,
         "all_nodes_ok": all(m.ok for m in state.meta),
         "no_qc_skip": "QC" in names and next(m for m in state.meta if m.name == "QC").ok,
         "n_turns": sum(m.n_turns for m in state.meta),
