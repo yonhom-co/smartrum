@@ -21,6 +21,7 @@ from smartrum.models import (
     AnalysisReport,
     ElementAssignment,
     Interpretation,
+    LayerSpec,
     Peak,
     QCInfo,
     QuantResult,
@@ -87,6 +88,7 @@ class SharedState(BaseModel):
     structure: Optional[Structure] = None  # FP 物理反演的结构（FPInvertNode 产出，Tier C）
     anomaly: Optional[AnomalyReport] = None  # LLM 异常检测（AnomalyDetectorNode 产出，阶段 9）
     initial_guess: Optional[dict] = None  # LLM 给 FP 的初值 {元素符号: 粗质量分数}（阶段 8）
+    declared_layers: Optional[LayerSpec] = None  # 用户声明的层结构（多层 FP，阶段 10）
 
     # 元数据（U#8 半成功留痕 / 评测回放）
     meta: list[NodeMeta] = Field(default_factory=list)

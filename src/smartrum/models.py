@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 # --------------------------------------------------------------------------- #
@@ -218,6 +218,32 @@ class InstrumentParams(BaseModel):
     detector_eff: Optional[dict] = None  # 探测器效率曲线（v1 省略=全局系数）
 
 
+class LayerSpec(BaseModel):
+    """用户声明的层结构（多层 FP 反演输入，阶段 10）。
+
+    n_layers + 每层元素归属（哪些检出元素属哪层，顶->底）。反演时每层元素集固定，
+    只拟合各层质量分数 + 顶层/中间层厚度（基底半无限）。
+    """
+
+    n_layers: int = 1  # 1/2/3
+    layer_elements: list[list[str]] = Field(default_factory=list)  # 顶->底，每层元素符号列表
+
+    @field_validator("n_layers")
+    @classmethod
+    def _n_layers_range(cls, v: int) -> int:
+        if v not in (1, 2, 3):
+            raise ValueError("n_layers 必须 1/2/3")
+        return v
+
+    @model_validator(mode="after")
+    def _check_layer_elements(self) -> "LayerSpec":
+        if self.layer_elements and len(self.layer_elements) != self.n_layers:
+            raise ValueError(
+                f"layer_elements 长度({len(self.layer_elements)}) != n_layers({self.n_layers})"
+            )
+        return self
+
+
 # --------------------------------------------------------------------------- #
 # 样品信息与报告
 # --------------------------------------------------------------------------- #
@@ -284,6 +310,7 @@ __all__ = [
     "InstrumentParams",
     "Interpretation",
     "Layer",
+    "LayerSpec",
     "LodBasis",
     "Peak",
     "QCElement",
