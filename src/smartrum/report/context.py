@@ -160,6 +160,7 @@ def build(report: AnalysisReport, *, created_at: str = "") -> dict[str, Any]:
             "tier": q.tier.value,
             "tier_label": _label(q.tier),
             "detected": q.detected,
+            "layer_idx": q.layer_idx,
             "note": q.note,
         }
         for q in report.quant

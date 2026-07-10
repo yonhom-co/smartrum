@@ -675,6 +675,87 @@ def test_fpinvert_no_declared_layers_uses_single_path(fp_env):
     assert len(state.structure.layers) == 1  # 单层 bulk
     assert state.structure.layers[0].thickness_um == 0.0
 
+# --------------------------------------------------------------------------- #
+# 多层 edge case 降级（T022）：极薄镀层 / 元素重叠 / 单层误声明多层 -> 降级
+# --------------------------------------------------------------------------- #
+def _ml_state_from_measured(measured, line_specs):
+    """从 measured 强度 + line_specs[(z, macro, line, kev)] 构建 state（peaks+assignments）。"""
+    import xraylib
+    from smartrum.agent.state import SharedState
+    from smartrum.models import Confidence, ElementAssignment, Peak, Spectrum
+
+    state = SharedState(sample_id="mledge")
+    state.spectrum = Spectrum(sample_id="mledge", energy_kev=[0.0, 1.0, 2.0], counts=[1.0, 1.0, 1.0])
+    for i, (z, macro, line, kev) in enumerate(line_specs):
+        nc = max(float(measured.get((z, macro), 0.0)), 1e-9)
+        el = xraylib.AtomicNumberToSymbol(z)
+        state.peaks.append(Peak(index=i, center_kev=kev, height=nc, fwhm_kev=0.15,
+                                area=nc * 0.15, net_counts=nc, snr=100.0, local_noise_std=1.0))
+        state.assignments.append(ElementAssignment(peak_idx=i, element=el, line=line,
+                                                   theoretical_kev=kev,
+                                                   confidence=Confidence.TENTATIVE,
+                                                   consistency_ok=True, note=""))
+    return state
+
+
+def test_fpinvert_multilayer_thin_coating_degrades(fp_env):
+    """极薄镀层（Cu 0.005μm < 下限 0.01）-> 反演厚度撞下限 -> 降级（spec Edge Cases）。"""
+    import xraylib
+    from smartrum.core.fp import forward_model_multilayer
+    from smartrum.agent.flows.nodes import FPInvertNode
+    from smartrum.models import LayerSpec, Layer, Structure, InstrumentParams
+
+    inst = InstrumentParams(tube_kv=30.0)
+    ls = [(29, xraylib.KA1_LINE, "Ka1", 8.047), (29, xraylib.KB1_LINE, "Kb1", 8.905),
+          (26, xraylib.KA1_LINE, "Ka1", 6.404), (26, xraylib.KB1_LINE, "Kb1", 7.058)]
+    lines = [(z, m) for z, m, _, _ in ls]
+    measured = forward_model_multilayer(Structure(layers=[
+        Layer(composition={"Cu": 1.0}, thickness_um=0.005),
+        Layer(composition={"Fe": 1.0}, thickness_um=0.0)]), inst, lines)
+    state = _ml_state_from_measured(measured, ls)
+    state.declared_layers = LayerSpec(n_layers=2, layer_elements=[["Cu"], ["Fe"]])
+    shared = state.to_shared_dict()
+    exec_res = FPInvertNode().exec(state)
+    FPInvertNode().post(shared, state, exec_res)  # noqa: post 用 prep_res
+    assert exec_res["degraded"], "极薄镀层应降级"
+    assert any("降级" in w for w in state.meta[-1].warnings)
+
+
+def test_fpinvert_multilayer_element_overlap_degrades(fp_env):
+    """元素重叠（Cu 在两层）-> 层间不可分 -> 降级（spec Edge Cases）。"""
+    import xraylib
+    from smartrum.core.fp import forward_model
+    from smartrum.agent.flows.nodes import FPInvertNode
+    from smartrum.models import LayerSpec, Layer, Structure, InstrumentParams
+
+    inst = InstrumentParams(tube_kv=30.0)
+    ls = [(29, xraylib.KA1_LINE, "Ka1", 8.047), (29, xraylib.KB1_LINE, "Kb1", 8.905)]
+    lines = [(z, m) for z, m, _, _ in ls]
+    measured = forward_model(Structure(layers=[Layer(composition={"Cu": 1.0})]), inst, lines)
+    state = _ml_state_from_measured(measured, ls)
+    state.declared_layers = LayerSpec(n_layers=2, layer_elements=[["Cu"], ["Cu"]])
+    exec_res = FPInvertNode().exec(state)
+    assert exec_res["degraded"], "元素重叠应降级"
+    assert any("重叠" in w for w in exec_res.get("warnings", []))
+
+
+def test_fpinvert_multilayer_misdeclared_degrades(fp_env):
+    """单层误声明多层（声明 Cu|Fe 但样品纯 Fe 无 Cu）-> Cu 厚度撞下限 -> 降级。"""
+    import xraylib
+    from smartrum.core.fp import forward_model
+    from smartrum.agent.flows.nodes import FPInvertNode
+    from smartrum.models import LayerSpec, Layer, Structure, InstrumentParams
+
+    inst = InstrumentParams(tube_kv=30.0)
+    ls = [(26, xraylib.KA1_LINE, "Ka1", 6.404), (26, xraylib.KB1_LINE, "Kb1", 7.058)]
+    lines = [(z, m) for z, m, _, _ in ls]
+    measured = forward_model(Structure(layers=[Layer(composition={"Fe": 1.0})]), inst, lines)
+    state = _ml_state_from_measured(measured, ls)
+    state.declared_layers = LayerSpec(n_layers=2, layer_elements=[["Cu"], ["Fe"]])
+    exec_res = FPInvertNode().exec(state)
+    assert exec_res["degraded"], "误声明多层应降级"
+
+
 
 # --------------------------------------------------------------------------- #
 # AnomalyDetectorNode（阶段 9 异常检测）

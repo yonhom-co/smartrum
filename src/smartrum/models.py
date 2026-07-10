@@ -170,6 +170,7 @@ class QuantResult(BaseModel):
     sensitivity: float = 0.0  # S_i
     detected: bool = True  # False 表示 <LOD
     note: str = ""
+    layer_idx: Optional[int] = None  # 多层标层（0=顶；None=单层/bulk）
 
 
 # --------------------------------------------------------------------------- #

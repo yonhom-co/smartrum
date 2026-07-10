@@ -186,3 +186,25 @@ def test_invert_multilayer_double_layer_noise():
     assert abs(top.thickness_um - 1.0) / 1.0 <= 0.30, top.thickness_um  # SC-002 厚度 ±30%
     assert top.composition.get("Cu", 0) > 0.92
     assert sub.composition.get("Fe", 0) > 0.92
+
+
+def test_invert_multilayer_au_cu_l_lines():
+    """Au|Cu 镀金场景（Au L 线 + Cu K 线 @50kV）多层回收（US1/AC1，L 线路径）。"""
+    from smartrum.core.fp import forward_model_multilayer, invert_multilayer
+
+    inst = InstrumentParams(tube_kv=50.0)
+    lines = [(79, xraylib.LA1_LINE), (79, xraylib.LB1_LINE),
+             (29, xraylib.KA1_LINE), (29, xraylib.KB1_LINE)]
+    true_struct = Structure(layers=[
+        Layer(composition={"Au": 1.0}, thickness_um=0.5),
+        Layer(composition={"Cu": 1.0}, thickness_um=0.0),
+    ])
+    measured = forward_model_multilayer(true_struct, inst, lines)
+    # L 线激发：Au La1 > 0、Cu Ka1 > 0（验证 L 线路径非 0）
+    assert measured[(79, xraylib.LA1_LINE)] > 0, "Au La1 应被激发"
+    assert measured[(29, xraylib.KA1_LINE)] > 0, "Cu Ka1 应被激发"
+    rec = invert_multilayer(measured, [["Au"], ["Cu"]], inst)
+    top, sub = rec.layers
+    assert abs(top.thickness_um - 0.5) / 0.5 <= 0.25, top.thickness_um  # L 线多层 ±25%
+    assert top.composition.get("Au", 0) > 0.95
+    assert sub.composition.get("Cu", 0) > 0.95

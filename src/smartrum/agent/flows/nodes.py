@@ -423,7 +423,7 @@ def _quant_from_multilayer(struct: Structure) -> list[QuantResult]:
             if frac > 0:
                 out.append(QuantResult(element=el, concentration=frac,
                                        form=ConcentrationForm.WT_PCT, tier=QuantTier.TIER_C,
-                                       detected=True, note=f"FP 多层反演·{label}"))
+                                       detected=True, note=f"FP 多层反演·{label}", layer_idx=j))
     return out
 
 
@@ -436,6 +436,21 @@ def _try_bulk_invert(measured, z_list, inst, initial_guess) -> Optional[Structur
         return struct
     except Exception:
         return None
+_ML_RESIDUAL_THRESH = 0.5  # 多层反演最大相对残差超此 -> 病态降级（FR-004/SC-004）
+
+
+def _ml_thickness_at_bounds(struct: Structure, eps: float = 0.02) -> bool:
+    """任一非基底层厚度贴近 thickness_bounds 端点(0.01/50μm) -> 病态信号。"""
+    n = len(struct.layers)
+    for i, lay in enumerate(struct.layers):
+        if i == n - 1 and lay.thickness_um <= 0:
+            continue  # 基底半无限
+        t = lay.thickness_um
+        if abs(t - 0.01) < eps or abs(t - 50.0) < eps:
+            return True
+    return False
+
+
 class FPInvertNode(Node):
     """FP 物理反演（Tier C）：peaks+assignments+仪器 → invert → quant(tier_c)+structure。
 
@@ -461,12 +476,36 @@ class FPInvertNode(Node):
 
         dl = state.declared_layers
         if dl is not None and dl.n_layers > 1 and len(dl.layer_elements) == dl.n_layers:
+            # 元素重叠（同元素在多层）-> 层间不可分，直接降级单层（spec Edge Cases）
+            seen: set[str] = set()
+            overlap = False
+            for le in dl.layer_elements:
+                for e in le:
+                    if e in seen:
+                        overlap = True
+                        break
+                    seen.add(e)
+                if overlap:
+                    break
+            if overlap:
+                struct = _try_bulk_invert(measured, z_list, inst, state.initial_guess)
+                if struct is None:
+                    return {"ok": True, "action": "tier_a", "degraded": True,
+                            "reason": "元素重叠+单层失败"}
+                state.quant = _quant_from_bulk(struct)
+                state.structure = struct
+                return {"ok": True, "action": "tier_c", "degraded": True,
+                        "n": len(state.quant), "reason": "元素重叠层间不可分，降级单层",
+                        "warnings": ["多层元素重叠，层间不可分，降级单层"]}
             # 多层 FP（Beer-Lambert）；失败降级单层 bulk
             try:
-                struct = invert_multilayer(measured, dl.layer_elements, inst,
-                                           initial_guess=state.initial_guess)
+                struct, _nfev, max_resid, ok = invert_multilayer(
+                    measured, dl.layer_elements, inst,
+                    initial_guess=state.initial_guess, return_diag=True)
                 if not struct.layers or not struct.layers[0].composition:
                     raise ValueError("invert_multilayer 返回空成分")
+                if not ok or max_resid > _ML_RESIDUAL_THRESH or _ml_thickness_at_bounds(struct):
+                    raise ValueError(f"多层病态(status_ok={ok} residual={max_resid:.2f})")
                 state.quant = _quant_from_multilayer(struct)
                 state.structure = struct
                 return {"ok": True, "action": "tier_c", "degraded": False,

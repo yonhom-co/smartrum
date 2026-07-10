@@ -334,6 +334,7 @@ def invert_multilayer(
     thickness_bounds: tuple[float, float] = (0.01, 50.0),
     max_nfev: int | None = None,
     return_nfev: bool = False,
+    return_diag: bool = False,
 ):
     """多层反演：测得强度 + 每层元素归属 + 仪器 -> Structure（多层）。
 
@@ -418,4 +419,7 @@ def invert_multilayer(
     res = least_squares(residuals, p0_arr, bounds=(np.array(lo, float), np.array(hi, float)),
                         max_nfev=max_nfev or 200 * (n_vars + 1))
     struct = build_structure(res.x)
+    if return_diag:
+        max_resid = float(np.max(np.abs(res.fun))) if res.fun.size else 0.0
+        return struct, res.nfev, max_resid, bool(res.success)
     return (struct, res.nfev) if return_nfev else struct
